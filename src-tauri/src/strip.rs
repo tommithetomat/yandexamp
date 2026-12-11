@@ -150,11 +150,26 @@ fn set_shown(win: &WebviewWindow, on: bool) -> R<()> {
         let ns: &objc2_app_kit::NSWindow = unsafe { &*ptr.cast() };
         if on {
             ns.orderFrontRegardless();
+            keep_app_inactive(ns);
         } else {
             ns.orderOut(None);
         }
     })
     .map_err(err)
+}
+
+/// A click on any window activates its app on macOS. That would focus the player
+/// and hide the strip before it could be dragged or double-clicked.
+///
+/// AppKit offers the opposite only to NSPanel; for other windows there's a
+/// private method (Chromium uses it too). Without it the click just activates.
+#[cfg(target_os = "macos")]
+fn keep_app_inactive(ns: &objc2_app_kit::NSWindow) {
+    use objc2::{msg_send, runtime::NSObjectProtocol, sel};
+    if ns.respondsToSelector(sel!(_setPreventsActivation:)) {
+        // SAFETY: the method exists, takes one BOOL and returns nothing
+        let _: () = unsafe { msg_send![ns, _setPreventsActivation: true] };
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

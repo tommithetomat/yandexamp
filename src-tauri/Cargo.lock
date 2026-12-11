@@ -5405,7 +5405,7 @@ dependencies = [
 
 [[package]]
 name = "yandexamp"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -5415,6 +5415,7 @@ dependencies = [
  "keyring",
  "machine-uid",
  "md-5",
+ "objc2",
  "objc2-app-kit",
  "objc2-quartz-core",
  "reqwest 0.12.28",
