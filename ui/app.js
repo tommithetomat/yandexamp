@@ -7,6 +7,7 @@
 const $ = (s, root = document) => root.querySelector(s)
 const $$ = (s, root = document) => [...root.querySelectorAll(s)]
 const api = window.api
+if (/^Mac/.test(navigator.platform)) document.documentElement.classList.add('mac')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const fmt = (sec) => {
@@ -35,10 +36,6 @@ function rng(seed) {
 const store = {
   get(k, d) { try { const v = localStorage.getItem('yamp2:' + k); return v == null ? d : JSON.parse(v) } catch { return d } },
   set(k, v) { try { localStorage.setItem('yamp2:' + k, JSON.stringify(v)) } catch {} },
-}
-function hexA(hex, a) {
-  const n = parseInt(String(hex).replace('#', ''), 16)
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`
 }
 
 // ---------- constants ----------
@@ -70,8 +67,8 @@ const VIZ = [
   { k: 'OSC', ru: 'Осциллограф' }, { k: 'SPEC', ru: 'Точечный спектр' }, { k: 'LED', ru: 'LED-матрица' },
   { k: 'PHOS', ru: 'Фосфор' }, { k: 'AURA', ru: 'Сияние' }, { k: 'PULSAR', ru: 'Пульсар' },
   { k: 'FALL', ru: 'Спектрограмма' }, { k: 'ORBIT', ru: 'Орбита' }, { k: 'PRISM', ru: 'Призма' },
+  { k: 'SNOW', ru: 'Снегопад' }, { k: 'LIGHTS', ru: 'Гирлянда' },
 ]
-const ORBIT = 7
 const OPEN = [
   { key: 'chart', label: 'Чарт', icon: 'chart' },
   { key: 'new', label: 'Новинки', icon: 'new' },
@@ -86,7 +83,7 @@ const STATION_GROUPS = { genre: 'Жанры', mood: 'Настроение', acti
 const SIDE_STATIONS = 8
 const CFG = {
   coverAccent: false, side: true, eq: true, panel: true, lyricLine: true, video: true,
-  mini: 'h', miniPin: true, miniLyrics: true, prefetch: true,
+  mini: 'h', miniPin: true, miniLyrics: true, prefetch: true, overlay: false, ovLyric: true, ovViz: -1, ovStyle: 'display',
 }
 const EQF = BANDS.map((b) => b.f)
 
@@ -112,11 +109,6 @@ if (!Array.isArray(S.queue)) S.queue = []
 if (S.cur >= S.queue.length) S.cur = S.queue.length - 1
 
 const audio = $('#audio')
-let C = {}
-function readColors() {
-  const cs = getComputedStyle(document.documentElement)
-  for (const k of ['scr', 'scrInk', 'scrDim', 'v1', 'v2', 'v3', 'led', 'trace']) C[k] = cs.getPropertyValue('--' + k).trim()
-}
 
 // ---------- toast & errors ----------
 let toastTimer = null
@@ -193,6 +185,9 @@ function applyCfg() {
   p.classList.toggle('no-panel', !S.cfg.panel)
   for (const inp of $$('[data-cfg]')) inp.checked = !!S.cfg[inp.dataset.cfg]
   for (const b of $$('[data-mini]')) b.setAttribute('aria-checked', String(S.cfg.mini === b.dataset.mini))
+  $('#ov-style span').textContent = ovStyle().label
+  $('#ov-size').textContent = `ширина 700, высота ${ovStyle().h}`
+  $('#ov-viz span').textContent = VIZ[S.cfg.ovViz]?.ru || 'Как в плеере'
   for (const b of $$('.ly-toggle')) b.setAttribute('aria-pressed', String(S.cfg.miniLyrics))
   for (const b of $$('.pin-mini')) b.setAttribute('aria-pressed', String(S.cfg.miniPin))
 }
@@ -204,6 +199,7 @@ function setCfg(k, v) {
   if (k === 'video') stageTrack(S.queue[S.cur])
   // The mini player has its own pin, independent of the full player's
   if (k === 'miniPin' && S.mini) api.window.setPin(v)
+  if (k === 'overlay') setOverlay(v)
 }
 function ensurePanel() {
   if (!S.cfg.panel) setCfg('panel', true)
@@ -226,31 +222,61 @@ function closeSettings() {
 function initLogin() {
   const err = (m) => { $('#login-error').textContent = m || '' }
   const done = (r) => (r.success ? enterPlayer() : err(r.error || 'Вход отменён'))
-  $('#login-browser').addEventListener('click', async (e) => {
-    const b = e.currentTarget
+  const btn = $('#login-start')
+  let timer = null
+  let attempt = 0 // outdates answers of a cancelled sign-in
+  const reset = () => {
+    attempt++
+    clearInterval(timer)
+    btn.disabled = false
+    for (const id of ['#login-start', '#login-note']) $(id).classList.remove('hidden')
+    $('#login-code').classList.add('hidden')
+  }
+  btn.addEventListener('click', async () => {
     err('')
-    b.disabled = true
-    b.lastChild.textContent = 'Ждём вход в окне Яндекса…'
-    const r = await api.yandex.loginBrowser()
-    b.disabled = false
-    b.lastChild.textContent = 'Войти через Яндекс'
+    btn.disabled = true
+    const mine = ++attempt
+    const s = await api.yandex.loginStart()
+    if (mine !== attempt) return
+    if (!s.success) {
+      reset()
+      return err(s.error)
+    }
+    $('#login-code-value').textContent = s.data.code
+    $('#login-code-url').textContent = s.data.url.replace(/^https:\/\//, '')
+    const until = Date.now() + s.data.expiresIn * 1000
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((until - Date.now()) / 1000))
+      $('#login-code-left').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`
+    }
+    tick()
+    timer = setInterval(tick, 1000)
+    for (const id of ['#login-start', '#login-note']) $(id).classList.add('hidden')
+    $('#login-code').classList.remove('hidden')
+    $('#login-open').focus()
+    const r = await api.yandex.loginWait()
+    if (mine !== attempt) return
+    reset()
     done(r)
   })
-  $('#login-form').addEventListener('submit', async (e) => {
-    e.preventDefault()
+  $('#login-open').addEventListener('click', async () => {
     err('')
-    const b = $('button', e.currentTarget)
-    b.disabled = true
-    const r = await api.yandex.login($('#login-user').value.trim(), $('#login-pass').value)
-    b.disabled = false
-    $('#login-pass').value = ''
-    done(r)
+    try { await navigator.clipboard.writeText($('#login-code-value').textContent) } catch {}
+    const r = await api.yandex.loginOpen()
+    if (!r.success) err(r.error)
+  })
+  $('#login-cancel').addEventListener('click', () => {
+    err('')
+    reset()
+    api.yandex.loginCancel()
+    btn.focus()
   })
   $('#token-form').addEventListener('submit', async (e) => {
     e.preventDefault()
     err('')
     const r = await api.yandex.loginWithToken($('#login-token').value.trim())
     $('#login-token').value = ''
+    if (r.success) reset()
     done(r)
   })
 }
@@ -264,6 +290,7 @@ async function enterPlayer() {
   if (!entered) {
     entered = true
     if (S.pin) api.window.setPin(true)
+    if (S.cfg.overlay) setOverlay(true)
     checkUpdate()
     setInterval(() => { if (!update) checkUpdate() }, 6 * 3600 * 1000)
   }
@@ -421,7 +448,7 @@ function openPicker(btn, options, value, onPick) {
   const r = btn.getBoundingClientRect()
   menu.style.minWidth = r.width + 'px'
   menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px'
-  menu.style.top = r.bottom + 4 + 'px'
+  menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px'
   menu.onclick = (e) => {
     const b = e.target.closest('button[data-v]')
     if (!b) return
@@ -1433,45 +1460,26 @@ function renderPresets() {
 }
 
 // ---------- visualizers ----------
-const LV = new Float32Array(64)
-const RIDGE = [] // recent spectra for the "pulsar" ridgelines
-const VS = new WeakMap() // per-canvas visualizer state (peaks, history…)
-const vstate = (cv) => { let st = VS.get(cv); if (!st) VS.set(cv, (st = {})); return st }
+const RAW = new Float32Array(64)
 let eqDirty = true, eqCurve = null, eqNodes = null, eqW = 0
 let meterPeak = [0, 0]
 
-function fit(c) {
-  if (!c || !c.clientWidth) return null
-  const d = window.devicePixelRatio || 1
-  const w = Math.round(c.clientWidth * d), h = Math.round(c.clientHeight * d)
-  if (!w || !h) return null
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
-  return { c: c.getContext('2d'), w, h, d }
-}
-let ridgeTick = 0
-function updateLevels() {
-  if (++ridgeTick % 2 === 0) {
-    RIDGE.push(Float32Array.from(LV))
-    if (RIDGE.length > 26) RIDGE.shift()
-  }
-  if (!N) { for (let i = 0; i < 64; i++) LV[i] *= 0.9; return }
-  N.an.getByteFrequencyData(N.freq)
+// The spectrum in 64 log-spaced bands, 0…1
+function bands(an, out) {
+  an.getByteFrequencyData(N.freq)
   const nyq = AC.sampleRate / 2, bins = N.freq.length
   for (let i = 0; i < 64; i++) {
     const f0 = 35 * Math.pow(16000 / 35, i / 64), f1 = 35 * Math.pow(16000 / 35, (i + 1) / 64)
     const a = Math.floor((f0 / nyq) * bins), b = Math.max(a + 1, Math.ceil((f1 / nyq) * bins))
     let m = 0
     for (let k = a; k < b && k < bins; k++) if (N.freq[k] > m) m = N.freq[k]
-    const v = m / 255
-    LV[i] += (v - LV[i]) * (v > LV[i] ? 0.84 : 0.33)
+    out[i] = m / 255
   }
 }
-function lvAt(f) {
-  const x = Math.max(0, Math.min(1, f)) * 63, i = Math.floor(x), fr = x - i
-  return LV[i] * (1 - fr) + LV[Math.min(63, i + 1)] * fr
+function updateLevels() {
+  if (N) bands(N.an, RAW)
+  feedLevels(RAW)
 }
-function lvAtFreq(hz) { return lvAt(Math.log(Math.max(35, hz) / 35) / Math.log(16000 / 35)) }
-function col(x) { return x > 0.78 ? C.v3 : x > 0.5 ? C.v2 : C.v1 }
 
 // time-domain samples, triggered on a rising zero crossing so the trace stands still
 function wavePoints(M) {
@@ -1484,353 +1492,6 @@ function wavePoints(M) {
   const span = Math.min(1024, L - start)
   for (let i = 0; i <= M; i++) out[i] = (buf[start + Math.floor((i / M) * (span - 1))] - 128) / 128
   return out
-}
-function trace(c, pts, w, h, gain, mirror = false) {
-  c.beginPath()
-  const M = pts.length - 1
-  for (let i = 0; i <= M; i++) {
-    const y = h / 2 + (mirror ? 1 : -1) * pts[i] * h * gain
-    i ? c.lineTo((i / M) * w, y) : c.moveTo(0, y)
-  }
-  c.stroke()
-}
-
-// Colour ramp for the spectrogram, rebuilt when the finish changes
-let palKey = '', pal = null
-function palette() {
-  const key = C.scr + C.v1 + C.v2 + C.v3 + C.scrInk
-  if (key === palKey) return pal
-  const cv = document.createElement('canvas')
-  cv.width = 256
-  cv.height = 1
-  const x = cv.getContext('2d')
-  const gr = x.createLinearGradient(0, 0, 256, 0)
-  gr.addColorStop(0, C.scr); gr.addColorStop(0.3, C.v1); gr.addColorStop(0.62, C.v2); gr.addColorStop(0.86, C.v3); gr.addColorStop(1, '#ffffff')
-  x.fillStyle = gr
-  x.fillRect(0, 0, 256, 1)
-  pal = x.getImageData(0, 0, 256, 1).data
-  palKey = key
-  return pal
-}
-function rowAt(row, f) {
-  const x = Math.max(0, Math.min(1, f)) * 63, i = Math.floor(x), fr = x - i
-  return row[i] * (1 - fr) + row[Math.min(63, i + 1)] * fr
-}
-function smooth(c, pts) {
-  c.moveTo(pts[0][0], pts[0][1])
-  for (let i = 1; i < pts.length; i++) {
-    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i]
-    c.quadraticCurveTo(x0, y0, (x0 + x1) / 2, (y0 + y1) / 2)
-  }
-  const [xl, yl] = pts[pts.length - 1]
-  c.lineTo(xl, yl)
-}
-
-// Draws a lit-cell matrix (SPEC, LED). The unlit grid never changes, so it's
-// drawn once into a bitmap and copied each frame; lit cells go straight into
-// the context's own path. Building fresh Path2D objects with ~1500 shapes per
-// frame piled up garbage that WebView2 held on to for hundreds of MB.
-function matrix(c, st, w, h, cols, rows, fall, b1, b2, dim, shape) {
-  if (!st.pk || st.pk.length !== cols) { st.pk = new Float32Array(cols); st.lit = new Float32Array(cols) }
-  const key = [w, h, cols, rows, dim].join('|')
-  if (st.gridKey !== key) {
-    st.grid = st.grid || document.createElement('canvas')
-    st.grid.width = w
-    st.grid.height = h
-    const g = st.grid.getContext('2d')
-    g.fillStyle = dim
-    g.beginPath()
-    for (let k = 0; k < cols; k++) for (let ro = 0; ro < rows; ro++) shape(g, k, ro)
-    g.fill()
-    st.gridKey = key
-  }
-  c.drawImage(st.grid, 0, 0)
-  for (let k = 0; k < cols; k++) {
-    st.lit[k] = lvAt(k / (cols - 1)) * rows
-    st.pk[k] = Math.max(st.lit[k], st.pk[k] - fall)
-  }
-  // colour bands by height: rows [0, ra) low, [ra, rb) mid, [rb, rows) hot
-  const ra = Math.floor(rows * b1) + 1, rb = Math.floor(rows * b2) + 1
-  ;[[0, ra, C.v1], [ra, rb, C.v2], [rb, rows, C.v3]].forEach(([from, to, fill]) => {
-    c.beginPath()
-    for (let k = 0; k < cols; k++) for (let ro = from; ro < to && ro < st.lit[k]; ro++) shape(c, k, ro)
-    c.fillStyle = fill
-    c.fill()
-  })
-  c.beginPath()
-  for (let k = 0; k < cols; k++) {
-    const pr = Math.floor(st.pk[k])
-    if (pr > 0 && pr < rows) shape(c, k, pr)
-  }
-  c.fillStyle = C.scrInk
-  c.fill()
-}
-
-const DRAW = [
-  // OSC — oscilloscope on a dotted graticule
-  (c, w, h, d) => {
-    c.fillStyle = hexA(C.scrDim, 0.28)
-    for (let gx = 1; gx < 10; gx++) { const x = Math.round((gx * w) / 10); for (let y = 0; y < h; y += 4 * d) c.fillRect(x, y, d, d) }
-    for (let x = 0; x < w; x += 4 * d) c.fillRect(x, Math.round(h / 2), d, d)
-    c.lineWidth = 2 * d
-    c.strokeStyle = C.trace
-    c.shadowColor = C.trace
-    c.shadowBlur = 12 * d
-    trace(c, wavePoints(300), w, h, 0.45)
-  },
-  // SPEC — dot-matrix spectrum with falling peaks
-  (c, w, h, d, st) => {
-    const step = 6 * d, r = 2.1 * d
-    const cols = Math.floor(w / step), rows = Math.max(4, Math.floor((h - 6 * d) / step))
-    const off = (w - cols * step) / 2 + step / 2
-    const at = (k, ro) => [off + k * step, h - (ro + 0.5) * step - 3 * d]
-    const dot = (g, [x, y]) => { g.moveTo(x + r, y); g.arc(x, y, r, 0, 6.2832) }
-    matrix(c, st, w, h, cols, rows, 0.32, 0.5, 0.78, hexA(C.scrDim, 0.13), (g, k, ro) => dot(g, at(k, ro)))
-  },
-  // LED — segmented bar matrix
-  (c, w, h, d, st) => {
-    const compact = h < 60 * d
-    const cols = compact ? 28 : 40, rows = compact ? 6 : Math.max(8, Math.min(16, Math.round(h / (9 * d)))), gap = (compact ? 2 : 3) * d
-    const cw = (w - 16 * d) / cols, ch = (h - 12 * d) / rows
-    const cell = (g, k, ro) => {
-      const x = 8 * d + k * cw + gap / 2, y = h - 6 * d - (ro + 1) * ch + gap / 2
-      g.roundRect ? g.roundRect(x, y, cw - gap, ch - gap, 1.5 * d) : g.rect(x, y, cw - gap, ch - gap)
-    }
-    matrix(c, st, w, h, cols, rows, 0.24, 0.45, 0.75, hexA(C.scrDim, 0.12), cell)
-  },
-  // PHOS — phosphor trace with afterglow, coloured by loudness
-  (c, w, h, d) => {
-    const pts = wavePoints(220), SEG = 11
-    c.lineWidth = 1.8 * d
-    for (let s0 = 0; s0 < 220; s0 += SEG) {
-      let pk = 0
-      for (let i = s0; i <= Math.min(220, s0 + SEG); i++) pk = Math.max(pk, Math.abs(pts[i]))
-      const seg = pts.subarray(s0, Math.min(221, s0 + SEG + 1))
-      const x0 = (s0 / 220) * w, sw = ((seg.length - 1) / 220) * w
-      const colr = col(Math.min(1, pk * 1.6))
-      c.save()
-      c.translate(x0, 0)
-      c.strokeStyle = colr; c.shadowColor = colr; c.shadowBlur = (6 + pk * 14) * d; c.globalAlpha = 1
-      trace(c, seg, sw, h, 0.46)
-      c.shadowBlur = 0; c.globalAlpha = 0.22
-      trace(c, seg, sw, h, 0.46, true)
-      c.restore()
-    }
-  },
-  // AURA — three additive curtains of light riding the spectrum
-  (c, w, h, d, st) => {
-    const t = performance.now() / 1000, M = 40
-    c.globalCompositeOperation = 'lighter'
-    ;[[C.v1, 0, 1], [C.v2, 0.37, 0.82], [C.v3, 0.71, 0.62]].forEach(([k, ph, amp]) => {
-      const pts = []
-      for (let i = 0; i <= M; i++) {
-        const u = i / M
-        const v = lvAt(0.03 + ((u + ph * 0.15) % 1) * 0.78)
-        const sway = 0.5 + 0.5 * Math.sin(u * 5.5 + t * (0.5 + ph) + ph * 7)
-        pts.push([u * w, h - (0.06 + v * 0.78 * amp + sway * 0.1) * h])
-      }
-      const top = Math.min(...pts.map((p) => p[1]))
-      const area = new Path2D()
-      smooth(area, pts)
-      area.lineTo(w, h); area.lineTo(0, h); area.closePath()
-      const gr = c.createLinearGradient(0, top, 0, h)
-      gr.addColorStop(0, hexA(k, 0.7)); gr.addColorStop(0.4, hexA(k, 0.22)); gr.addColorStop(1, hexA(k, 0))
-      c.fillStyle = gr
-      c.fill(area)
-      const crest = new Path2D()
-      smooth(crest, pts)
-      c.strokeStyle = k; c.lineWidth = 1.4 * d; c.shadowColor = k; c.shadowBlur = 12 * d
-      c.stroke(crest)
-      c.shadowBlur = 0
-      // curtain rays hanging from the crest
-      // (one gradient per layer, moved into place, instead of one per ray)
-      c.globalAlpha = 0.16
-      const ray = c.createLinearGradient(0, 0, 0, h * 0.5)
-      ray.addColorStop(0, k); ray.addColorStop(1, hexA(k, 0))
-      c.fillStyle = ray
-      for (let i = 0; i <= M; i += 2) {
-        const [x, y] = pts[i]
-        c.translate(x, y)
-        c.fillRect(-d, 0, 2 * d, h * 0.5)
-        c.translate(-x, -y)
-      }
-      c.globalAlpha = 1
-    })
-    c.globalCompositeOperation = 'source-over'
-  },
-  // PULSAR — stacked ridgelines of recent spectra (the famous pulsar plot)
-  (c, w, h, d, st, bg) => {
-    if (!RIDGE.length) return
-    const L = Math.min(RIDGE.length, h < 60 * d ? 9 : h < 160 * d ? 15 : 24)
-    const top = h * 0.14, gap = (h * 0.8) / L, amp = Math.max(gap * 3.2, h * 0.3)
-    const x0 = w * 0.06, x1 = w * 0.94, M = Math.min(120, Math.floor((x1 - x0) / (3 * d)))
-    c.lineJoin = 'round'
-    for (let k = 0; k < L; k++) {
-      const row = RIDGE[RIDGE.length - L + k]
-      const base = top + (k + 1) * gap
-      const line = new Path2D()
-      line.moveTo(0, base); line.lineTo(x0, base)
-      for (let i = 0; i <= M; i++) {
-        const u = i / M, f = Math.abs(u - 0.5) * 2
-        const env = Math.pow(Math.sin(Math.PI * u), 1.5)
-        line.lineTo(x0 + u * (x1 - x0), base - rowAt(row, 0.04 + f * 0.7) * amp * env)
-      }
-      line.lineTo(w, base)
-      const fill = new Path2D(line)
-      fill.lineTo(w, h); fill.lineTo(0, h); fill.closePath()
-      c.fillStyle = bg
-      c.fill(fill)
-      const front = k === L - 1
-      c.strokeStyle = front ? C.trace : hexA(C.scrInk, 0.18 + 0.62 * (k / L))
-      c.lineWidth = (front ? 1.8 : 1.2) * d
-      if (front) { c.shadowColor = C.trace; c.shadowBlur = 10 * d }
-      c.stroke(line)
-      c.shadowBlur = 0
-    }
-  },
-  // FALL — scrolling spectrogram, newest on top
-  (c, w, h, d, st) => {
-    const W = 128, H = 110
-    if (!st.off) {
-      st.off = document.createElement('canvas')
-      st.off.width = W
-      st.off.height = H
-      st.ox = st.off.getContext('2d')
-      st.ox.fillStyle = '#000'
-      st.ox.fillRect(0, 0, W, H)
-      st.row = st.ox.createImageData(W, 1)
-      st.n = 0
-    }
-    {
-      const P = palette(), px = st.row.data
-      st.ox.drawImage(st.off, 0, 0, W, H - 1, 0, 1, W, H - 1)
-      for (let x = 0; x < W; x++) {
-        const v = Math.min(255, Math.floor(Math.pow(lvAt(x / (W - 1)), 1.35) * 255))
-        px[x * 4] = P[v * 4]; px[x * 4 + 1] = P[v * 4 + 1]; px[x * 4 + 2] = P[v * 4 + 2]; px[x * 4 + 3] = 255
-      }
-      st.ox.putImageData(st.row, 0, 0)
-    }
-    c.imageSmoothingEnabled = true
-    c.imageSmoothingQuality = 'high'
-    c.drawImage(st.off, 0, 0, w, h)
-    // the live spectrum as a bright edge on top
-    c.beginPath()
-    for (let x = 0; x <= w; x += 3 * d) { const y = (1 - lvAt(x / w)) * h * 0.3; x ? c.lineTo(x, y) : c.moveTo(x, y) }
-    c.strokeStyle = hexA(C.scrInk, 0.55); c.lineWidth = d
-    c.stroke()
-  },
-  // ORBIT — radial spectrum around a pulsing core (around the cover on the stage)
-  (c, w, h, d, st, bg, opt) => {
-    const bass = lvAt(0.05)
-    let cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.24
-    let maxLen = Math.min(w, h) * 0.24
-    if (opt.ring) {
-      cx = opt.ring.x; cy = opt.ring.y; R = opt.ring.r
-      // Keep ring and rays inside the stage: shorten the rays first, then the ring
-      const room = Math.min(cx, w - cx, cy, h - cy) - 6 * d
-      maxLen = Math.max(6 * d, Math.min(R * 0.55, room - R * 1.07))
-      if (R * 1.07 + maxLen > room) R = Math.max(10 * d, (room - maxLen) / 1.07)
-    }
-    const Rb = R * (1 + bass * 0.07)
-    st.rot = ((st.rot || 0) + 0.003 + bass * 0.016) % 6.2832
-    if (!opt.ring && w > h * 2.2) {
-      // on a wide screen the waveform streams out of the ring like wings
-      const pts = wavePoints(180)
-      c.strokeStyle = hexA(C.trace, 0.55); c.lineWidth = 1.4 * d; c.shadowColor = C.trace; c.shadowBlur = 8 * d
-      for (const side of [-1, 1]) {
-        c.beginPath()
-        const from = cx + side * (Rb + maxLen * 0.4), to = side < 0 ? 0 : w
-        for (let i = 0; i <= 90; i++) {
-          const u = i / 90, x = from + (to - from) * u
-          const y = cy + pts[side < 0 ? i : 90 + i] * h * 0.42 * (1 - u) * (0.4 + u * 2.4 > 1 ? 1 : 0.4 + u * 2.4)
-          i ? c.lineTo(x, y) : c.moveTo(x, y)
-        }
-        c.stroke()
-      }
-      c.shadowBlur = 0
-    }
-    const NB = opt.ring ? 144 : 96
-    const P = [new Path2D(), new Path2D(), new Path2D()]
-    for (let i = 0; i < NB; i++) {
-      const a = st.rot + (i / NB) * 6.2832 - 1.5708
-      const f = i < NB / 2 ? i / (NB / 2) : (NB - i) / (NB / 2)
-      const v = lvAt(0.03 + f * 0.72)
-      const len = 1.5 * d + v * maxLen
-      const ca = Math.cos(a), sa = Math.sin(a)
-      const p = P[v > 0.7 ? 2 : v > 0.42 ? 1 : 0]
-      p.moveTo(cx + ca * Rb, cy + sa * Rb)
-      p.lineTo(cx + ca * (Rb + len), cy + sa * (Rb + len))
-    }
-    c.lineCap = 'round'
-    c.lineWidth = Math.max(1.4 * d, ((6.2832 * Rb) / NB) * 0.5)
-    ;[C.v1, C.v2, C.v3].forEach((k, n) => { c.strokeStyle = k; c.shadowColor = k; c.shadowBlur = 9 * d; c.stroke(P[n]) })
-    c.shadowBlur = 0
-    c.lineCap = 'butt'
-    c.beginPath()
-    c.arc(cx, cy, Rb - 3 * d, 0, 6.2832)
-    c.strokeStyle = hexA(C.trace, 0.7); c.lineWidth = 1.2 * d
-    c.stroke()
-    if (!opt.ring) {
-      const core = c.createRadialGradient(cx, cy, 0, cx, cy, Rb - 5 * d)
-      core.addColorStop(0, hexA(C.trace, 0.35 + bass * 0.5)); core.addColorStop(1, hexA(C.trace, 0))
-      c.fillStyle = core
-      c.beginPath(); c.arc(cx, cy, Rb - 5 * d, 0, 6.2832); c.fill()
-    }
-  },
-  // PRISM — glowing gradient bars over a glassy reflection
-  (c, w, h, d, st) => {
-    const NB = Math.max(24, Math.min(72, Math.floor(w / (9 * d))))
-    const slot = w / NB, bw = Math.max(2 * d, slot * 0.56), base = Math.round(h * 0.7)
-    if (!st.pk || st.pk.length !== NB) st.pk = new Float32Array(NB)
-    const grad = c.createLinearGradient(0, 0, w, 0)
-    grad.addColorStop(0, C.v1); grad.addColorStop(0.5, C.v2); grad.addColorStop(1, C.v3)
-    const up = new Path2D(), down = new Path2D(), caps = new Path2D()
-    const rr = (p, x, y, ww, hh, r) => (p.roundRect ? p.roundRect(x, y, ww, hh, r) : p.rect(x, y, ww, hh))
-    for (let i = 0; i < NB; i++) {
-      const v = lvAt(0.02 + (i / (NB - 1)) * 0.86)
-      const bh = Math.max(2 * d, v * base * 0.92)
-      st.pk[i] = Math.max(bh, st.pk[i] - 2.4 * d)
-      const x = i * slot + (slot - bw) / 2
-      rr(up, x, base - bh, bw, bh, [bw / 2, bw / 2, d, d])
-      rr(down, x, base + 3 * d, bw, bh * 0.4, [d, d, bw / 2, bw / 2])
-      caps.rect(x, base - st.pk[i] - 4 * d, bw, 2 * d)
-    }
-    c.fillStyle = grad
-    c.shadowColor = C.v2; c.shadowBlur = 14 * d
-    c.fill(up)
-    c.shadowBlur = 0
-    c.globalAlpha = 0.2
-    c.fill(down)
-    c.globalAlpha = 0.9
-    c.fillStyle = C.scrInk
-    c.fill(caps)
-    c.globalAlpha = 1
-    c.fillStyle = hexA(C.scrInk, 0.14)
-    c.fillRect(0, base + d, w, d)
-  },
-]
-
-// Draws a visualizer into any canvas: the display, a mini player, the stage,
-// or a gallery thumbnail. On the stage black is see-through (screen blend),
-// and everything but the orbit sits in the lower band under the cover.
-function drawViz(canvas, mode = S.viz, opt = {}) {
-  const g = fit(canvas)
-  if (!g) return
-  const { c, w, d } = g
-  let h = g.h
-  c.save()
-  c.shadowBlur = 0
-  c.globalAlpha = 1
-  const bg = opt.stage ? '#000' : C.scr
-  c.fillStyle = mode === 3 ? (opt.stage ? 'rgba(0,0,0,.25)' : hexA(C.scr, 0.22)) : bg
-  c.fillRect(0, 0, w, h)
-  if (opt.stage && mode !== ORBIT) {
-    const y0 = Math.round(h - Math.min(h * 0.44, w * 0.36))
-    c.translate(0, y0)
-    h -= y0
-  }
-  DRAW[mode](c, w, h, d, vstate(canvas), bg, opt)
-  c.restore()
 }
 
 // EQ graph: x axis is warped so each band sits right above its fader
@@ -1982,12 +1643,12 @@ function loop(now) {
   if (S.mini) {
     const KM = S.cfg.miniLyrics ? K : null
     if (S.cfg.mini === 'v') paintStage($('#stage-mini'), KM)
-    else { drawViz($('#m-canvas')); paintMiniLine(KM) }
+    else { drawViz($('#m-canvas'), S.viz); paintMiniLine(KM) }
     tickTime()
     return
   }
   if ($('#player').classList.contains('hidden')) return
-  drawViz($('#viz-canvas'))
+  drawViz($('#viz-canvas'), S.viz)
   paintVizLyric(K)
   if (galleryOpen) $$('#gal-grid canvas').forEach((cv, i) => drawViz(cv, i))
   if (S.cfg.eq) { drawEq(); drawMeter() }
@@ -2046,6 +1707,87 @@ async function setMini(on) {
   api.window.setPin(on ? S.cfg.miniPin : S.pin)
   if (!on) requestAnimationFrame(buildSeekBars)
   syncVideo()
+}
+
+// ---------- stream widget (OBS) ----------
+// Mirrors the display to the page the backend serves for OBS. Ticks come from
+// a worker: a hidden or covered window gets no animation frames and slow timers.
+const OV = { on: false, tick: null, last: null, busy: false, idle: 0, an: null, bands: new Float32Array(64) }
+const OV_WAVE = [0, 3, 7] // visualizers that draw the waveform (OSC, PHOS, ORBIT)
+const OV_WAVE_N = 200
+
+async function setOverlay(on) {
+  const err = $('#ov-error')
+  err.textContent = ''
+  if (!on) {
+    OV.on = false
+    if (OV.tick) { OV.tick.terminate(); OV.tick = null }
+    await api.overlay.stop()
+    return renderOverlay()
+  }
+  if (OV.on) return
+  OV.on = true
+  const r = await api.overlay.start()
+  if (!r.success) {
+    OV.on = false
+    if (S.cfg.overlay) setCfg('overlay', false)
+    err.textContent = r.error
+    return toast(r.error)
+  }
+  if (!S.cfg.overlay) return api.overlay.stop() // switched off meanwhile
+  $('#ov-url').textContent = r.data
+  OV.last = null
+  OV.idle = 0
+  OV.tick = new Worker('ticker.js')
+  OV.tick.onmessage = pushOverlay
+  renderOverlay()
+}
+function renderOverlay() {
+  $('#ov-link').classList.toggle('hidden', !OV.tick)
+}
+const OV_STYLES = [
+  { id: 'display', label: 'Дисплей', h: 280 }, { id: 'pill', label: 'Капсула', h: 80 },
+  { id: 'vinyl', label: 'Пластинка', h: 104 }, { id: 'neon', label: 'Неон', h: 140 },
+]
+const ovStyle = () => OV_STYLES.find((s) => s.id === S.cfg.ovStyle) || OV_STYLES[0]
+const ovViz = () => (VIZ[S.cfg.ovViz] ? S.cfg.ovViz : S.viz)
+function overlayState() {
+  const t = S.queue[S.cur], css = document.documentElement.style, vars = {}
+  for (const k of ['--trace', '--v2', '--led']) { const v = css.getPropertyValue(k); if (v) vars[k] = v }
+  return {
+    title: t ? t.title : '', artist: t ? t.artist : '', cover: t ? cover(t.coverUri, 200) : '',
+    label: t ? initials(t.artist) : '', source: S.source || '', play: playState,
+    eq: S.eqOn, wave: !!S.wave, style: ovStyle().id, viz: ovViz(), finish: S.finish, vars,
+  }
+}
+async function pushOverlay() {
+  // While no page is open, only look for one every second
+  if (OV.busy || (OV.idle > 0 && --OV.idle > 0)) return
+  OV.busy = true
+  const state = overlayState(), key = JSON.stringify(state)
+  const dur = audio.duration && isFinite(audio.duration) ? audio.duration : S.dur
+  const frame = { t: audio.currentTime || 0, d: dur || 0 }
+  if (N) {
+    if (!OV.an) {
+      // Its own analyser: reading the display's one twice as often would change its smoothing
+      OV.an = AC.createAnalyser()
+      OV.an.fftSize = N.an.fftSize
+      OV.an.smoothingTimeConstant = N.an.smoothingTimeConstant
+      OV.an.minDecibels = N.an.minDecibels
+      OV.an.maxDecibels = N.an.maxDecibels
+      N.pan.connect(OV.an)
+    }
+    bands(OV.an, OV.bands)
+    frame.l = Array.from(OV.bands, (v) => Math.round(v * 1000) / 1000)
+    if (OV_WAVE.includes(ovViz())) frame.w = Array.from(wavePoints(OV_WAVE_N), (v) => Math.round(v * 128))
+  }
+  const K = S.cfg.ovLyric ? lyricNow() : null
+  const line = K && K.idx >= 0 ? LY.lines[K.idx].text : ''
+  if (line) { frame.y = line; frame.p = Math.round(K.p * 1000) / 1000 }
+  const r = await api.overlay.push(key === OV.last ? null : state, frame)
+  if (r.success) OV.last = key
+  OV.idle = r.data > 0 ? 0 : 30
+  OV.busy = false
 }
 
 // ---------- system integration ----------
@@ -2170,6 +1912,17 @@ function bind() {
   for (const b of $$('.ly-toggle')) b.addEventListener('click', () => setCfg('miniLyrics', !S.cfg.miniLyrics))
   for (const b of $$('.pin-mini')) b.addEventListener('click', () => setCfg('miniPin', !S.cfg.miniPin))
   $('#settings').addEventListener('change', (e) => { const k = e.target.dataset.cfg; if (k) setCfg(k, e.target.checked) })
+  $('#ov-style').addEventListener('click', (e) => openPicker(e.currentTarget, OV_STYLES, ovStyle().id, (v) => setCfg('ovStyle', v)))
+  $('#ov-viz').addEventListener('click', (e) => {
+    const list = [{ id: '-1', label: 'Как в плеере' }, ...VIZ.map((v, i) => ({ id: String(i), label: v.ru }))]
+    openPicker(e.currentTarget, list, String(S.cfg.ovViz), (v) => setCfg('ovViz', +v))
+  })
+  $('#ov-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('#ov-url').textContent)
+      toast('Ссылка скопирована')
+    } catch { toast('Не удалось скопировать — выделите ссылку вручную') }
+  })
   $('#btn-pin').addEventListener('click', () => {
     S.pin = !S.pin
     store.set('pin', S.pin)

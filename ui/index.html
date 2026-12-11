@@ -66,16 +66,15 @@
         <p class="login-tag">Hi-Fi плеер для Яндекс Музыки</p>
       </div>
     </div>
-    <button class="key hot login-main" id="login-browser"><svg class="ic"><use href="#i-in"/></svg>Войти через Яндекс</button>
-    <p class="login-note">Откроется страница Яндекса — пароль вводится там, плеер его не видит.</p>
-    <details class="alt">
-      <summary>Логин и пароль</summary>
-      <form id="login-form" class="alt-form">
-        <label>Логин или почта<input id="login-user" autocomplete="username" required></label>
-        <label>Пароль<input id="login-pass" type="password" autocomplete="current-password" required></label>
-        <button class="key" type="submit">Войти</button>
-      </form>
-    </details>
+    <button class="key hot login-main" id="login-start"><svg class="ic"><use href="#i-in"/></svg>Войти через Яндекс</button>
+    <p class="login-note" id="login-note">Вход подтверждается кодом в вашем браузере — пароль плеер не видит.</p>
+    <div id="login-code" class="login-code hidden">
+      <p>Введите этот код на странице Яндекса</p>
+      <output id="login-code-value" class="login-code-value" aria-label="Код для входа"></output>
+      <button class="key hot login-main" id="login-open">Скопировать код и открыть Яндекс</button>
+      <p class="login-code-status"><span id="login-code-url"></span> · ждём подтверждения, <span id="login-code-left"></span></p>
+      <button class="key login-cancel" id="login-cancel">Отмена</button>
+    </div>
     <details class="alt">
       <summary>OAuth-токен</summary>
       <form id="token-form" class="alt-form">
@@ -345,6 +344,18 @@
         <label class="set-row"><span><b>Поверх всех окон</b><small>Мини-плеер не прячется за другими окнами</small></span><input type="checkbox" class="switch" data-cfg="miniPin"></label>
       </section>
       <section class="set-sec">
+        <h3>Стрим</h3>
+        <label class="set-row"><span><b>Виджет для OBS</b><small>Трек, визуализатор и текст без кнопок: дисплей или узкая полоска</small></span><input type="checkbox" class="switch" data-cfg="overlay"></label>
+        <div class="ov-link hidden" id="ov-link">
+          <div class="ov-row"><output id="ov-url"></output><button class="key" id="ov-copy">Скопировать</button></div>
+          <div class="set-row"><span><b id="lbl-ov-style">Вид виджета</b></span><button class="pick" id="ov-style" aria-haspopup="menu" aria-labelledby="lbl-ov-style ov-style"><span></span><svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+          <div class="set-row"><span><b id="lbl-ov-viz">Визуализатор виджета</b></span><button class="pick" id="ov-viz" aria-haspopup="menu" aria-labelledby="lbl-ov-viz ov-viz"><span></span><svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+          <label class="set-row"><span><b>Текст трека в виджете</b><small>Синхронная строка, если она есть у трека</small></span><input type="checkbox" class="switch" data-cfg="ovLyric"></label>
+          <small>В OBS: Источники → «+» → «Браузер». Вставьте ссылку, <span id="ov-size"></span>. Сначала запускайте плеер, потом OBS.</small>
+        </div>
+        <p class="ov-error" id="ov-error" role="alert"></p>
+      </section>
+      <section class="set-sec">
         <h3>О программе</h3>
         <div class="about">
           <div><b>YandexAmp <span id="ab-ver"></span></b><small id="ab-state">Проверяем обновления…</small></div>
@@ -370,6 +381,7 @@
 <audio id="audio" crossorigin="anonymous" preload="auto"></audio>
 
 <script src="tauri-bridge.js"></script>
+<script src="viz.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

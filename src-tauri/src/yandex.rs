@@ -5,6 +5,7 @@
 //! script injected through API content (a crafted track title, lyrics…) has
 //! nothing to steal.
 
+use aes_gcm::aead::{rand_core::RngCore, OsRng};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use hmac::{Hmac, Mac};
 use md5::{Digest, Md5};
@@ -20,16 +21,13 @@ const API: &str = "https://api.music.yandex.net";
 const OAUTH: &str = "https://oauth.yandex.ru";
 const MAGIC: &str = "XGRlBW9FXlekgbPrRHuSiA";
 const LYRICS_KEY: &[u8] = b"p93jhgh689SBReK6ghtw62";
-// Public client ids of the official Yandex Music mobile app (embedded in its APK)
-const OAUTH1_ID: &str = "0618394846eb4d9589a602f80ce013d6";
-const OAUTH1_SECRET: &str = "c13b3de8d9f5492caf321467c3520358";
-pub const OAUTH2_ID: &str = "23cabbbdc6cd418abb4b39c32c41195d";
-const OAUTH2_SECRET: &str = "53bc75238f0c4d08a118e51fe9203300";
-const DEVICE_ID: &str = "377c5ae26b09fccd72deae0a95425559";
-const DEVICE_UUID: &str = "3cfccdaf75dcf98b917a54afe50447ba";
+// Public client id of the official Yandex Music mobile app (embedded in its APK)
+const CLIENT_ID: &str = "23cabbbdc6cd418abb4b39c32c41195d";
+const CLIENT_SECRET: &str = "53bc75238f0c4d08a118e51fe9203300";
 const CLIENT_WP: &str = "WindowsPhone/3.17";
 const CLIENT_ANDROID: &str = "YandexMusicAndroid/24023621";
 const STREAM_TTL: Duration = Duration::from_secs(600);
+pub const CODE_EXPIRED: &str = "Код устарел — получите новый";
 const EXPIRED: &str = "Сессия истекла — войдите заново";
 
 pub type R<T> = Result<T, String>;
@@ -194,6 +192,54 @@ struct Session {
     uid: Option<String>,
 }
 
+/// A sign-in waiting for the user to confirm its code in the browser.
+#[derive(Clone)]
+pub struct DeviceLogin {
+    pub device_code: Zeroizing<String>,
+    pub user_code: String,
+    pub url: String,
+    pub interval: Duration,
+    pub lifetime: Duration,
+}
+
+impl DeviceLogin {
+    fn parse(v: &Value) -> R<Self> {
+        let msg = "Яндекс не выдал код — попробуйте ещё раз";
+        // Opened in the user's browser, so accept only Yandex's own https pages
+        let url = v["verification_url"]
+            .as_str()
+            .and_then(|u| url::Url::parse(u).ok())
+            .filter(|u| u.scheme() == "https")
+            .filter(|u| {
+                u.host_str().is_some_and(|h| ["ya.ru", "yandex.ru"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}"))))
+            })
+            .map(String::from)
+            .unwrap_or_else(|| "https://ya.ru/device".into());
+        Ok(Self {
+            device_code: Zeroizing::new(need(str_of(&v["device_code"]), msg)?),
+            user_code: need(str_of(&v["user_code"]), msg)?,
+            url,
+            interval: Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(2, 30)),
+            lifetime: Duration::from_secs(v["expires_in"].as_u64().unwrap_or(300).clamp(30, 1800)),
+        })
+    }
+}
+
+/// Reads the token endpoint's answer during the device flow.
+fn device_token(body: &str) -> R<Option<Zeroizing<String>>> {
+    let v: Value = serde_json::from_str(body).map_err(|_| "Некорректный ответ сервера авторизации".to_string())?;
+    if let Some(t) = str_of(&v["access_token"]) {
+        return Ok(Some(Zeroizing::new(t)));
+    }
+    match v["error"].as_str() {
+        Some("authorization_pending" | "slow_down") => Ok(None),
+        Some("invalid_grant" | "expired_token" | "bad_verification_code") => Err(CODE_EXPIRED.into()),
+        Some("access_denied") => Err("Вход отклонён на странице Яндекса".into()),
+        Some(e) => Err(v["error_description"].as_str().unwrap_or(e).to_string()),
+        None => Err("Сервер не выдал токен".into()),
+    }
+}
+
 #[derive(Default)]
 struct Wave {
     queue: String,
@@ -325,54 +371,48 @@ impl Yandex {
 
     // ---------- auth ----------
 
-    async fn oauth_post(&self, path: &str, form: &[(&str, &str)]) -> R<Value> {
-        let url = format!("{OAUTH}{path}");
-        let (_, body) = send_text(|| self.http.post(&url).form(form)).await?;
+    // Yandex OAuth device flow: the user types a short code on Yandex's own page
+    // in their browser, and we poll until they confirm it.
+
+    pub async fn start_device_login(&self) -> R<DeviceLogin> {
+        // /revoke_token only works for tokens bound to a device id. A fresh one
+        // per login keeps sign-out on one computer from affecting another.
+        let mut id = [0u8; 16];
+        OsRng.fill_bytes(&mut id);
+        let device_id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        let form = [("client_id", CLIENT_ID), ("device_id", device_id.as_str()), ("device_name", "YandexAmp")];
+        let url = format!("{OAUTH}/device/code");
+        let (_, body) = send_text(|| self.http.post(&url).form(&form)).await?;
         let v: Value =
             serde_json::from_str(&body).map_err(|_| "Некорректный ответ сервера авторизации".to_string())?;
-        if v.get("error").is_some() {
-            let msg = v["error_description"].as_str().or(v["error"].as_str()).unwrap_or("Ошибка авторизации");
-            return Err(msg.to_string());
+        DeviceLogin::parse(&v)
+    }
+
+    /// One poll of the device flow: Ok(None) — not confirmed yet, keep waiting.
+    pub async fn poll_device_login(&self, device_code: &str) -> R<Option<Zeroizing<String>>> {
+        // Not send_text: the code is single-use, so a blind retry could spend it twice
+        let res = self
+            .http
+            .post(format!("{OAUTH}/token"))
+            .timeout(Duration::from_secs(12))
+            .form(&[
+                ("grant_type", "device_code"),
+                ("code", device_code),
+                ("client_id", CLIENT_ID),
+                ("client_secret", CLIENT_SECRET),
+            ])
+            .send()
+            .await;
+        let body = match res {
+            Ok(r) if r.status().is_server_error() => return Ok(None),
+            Ok(r) => r.text().await,
+            Err(e) => Err(e),
+        };
+        match body {
+            Ok(b) => device_token(&b),
+            Err(e) if transient(&e) => Ok(None), // network hiccup: ask again next time
+            Err(e) => Err(net(e)),
         }
-        Ok(v)
-    }
-
-    pub async fn login_password(&self, username: &str, password: &str) -> R<()> {
-        let v = self
-            .oauth_post(
-                "/1/token",
-                &[
-                    ("grant_type", "password"),
-                    ("username", username),
-                    ("password", password),
-                    ("client_id", OAUTH1_ID),
-                    ("client_secret", OAUTH1_SECRET),
-                ],
-            )
-            .await?;
-        // This intermediate token can mint tokens for other Yandex services:
-        // use it once for the exchange, never keep or persist it.
-        let x = Zeroizing::new(need(v["access_token"].as_str(), "Сервер не выдал токен")?.to_string());
-        drop(v);
-        self.exchange_for_music(&x).await
-    }
-
-    pub async fn exchange_for_music(&self, basic: &str) -> R<()> {
-        let path = format!("/1/token?device_id={DEVICE_ID}&uuid={DEVICE_UUID}&package_name=ru.yandex.music");
-        let v = self
-            .oauth_post(
-                &path,
-                &[
-                    ("grant_type", "x-token"),
-                    ("access_token", basic),
-                    ("client_id", OAUTH2_ID),
-                    ("client_secret", OAUTH2_SECRET),
-                ],
-            )
-            .await?;
-        let token = Zeroizing::new(need(v["access_token"].as_str(), "Сервер не выдал токен")?.to_string());
-        self.set_token(token, str_of(&v["uid"])).await;
-        Ok(())
     }
 
     /// Best effort: ask Yandex to invalidate the token, so a copy stolen
@@ -384,8 +424,8 @@ impl Yandex {
             .post(format!("{OAUTH}/revoke_token"))
             .form(&[
                 ("access_token", token.as_str()),
-                ("client_id", OAUTH2_ID),
-                ("client_secret", OAUTH2_SECRET),
+                ("client_id", CLIENT_ID),
+                ("client_secret", CLIENT_SECRET),
             ])
             .send()
             .await;
@@ -761,6 +801,37 @@ impl Yandex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_token_answers() {
+        assert!(device_token(r#"{"error":"authorization_pending"}"#).unwrap().is_none());
+        assert_eq!(device_token(r#"{"error":"invalid_grant"}"#).unwrap_err(), CODE_EXPIRED);
+        assert!(device_token("<html>").is_err());
+        assert!(device_token("{}").is_err());
+        let t = device_token(r#"{"access_token":"y0_x","expires_in":1}"#).unwrap().unwrap();
+        assert_eq!(t.as_str(), "y0_x");
+    }
+
+    #[test]
+    fn device_login_opens_only_yandex() {
+        let url = |u: &str| DeviceLogin::parse(&json!({"device_code":"d","user_code":"u","verification_url":u})).unwrap().url;
+        assert_eq!(url("https://oauth.yandex.ru/device"), "https://oauth.yandex.ru/device");
+        for bad in ["http://ya.ru/device", "https://evilya.ru/device", "file:///c:/x.exe"] {
+            assert_eq!(url(bad), "https://ya.ru/device");
+        }
+        assert!(DeviceLogin::parse(&json!({"error":"x"})).is_err());
+    }
+
+    /// Talks to Yandex: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn live_device_code_is_pending() {
+        tauri::async_runtime::block_on(async {
+            let ym = Yandex::new();
+            let d = ym.start_device_login().await.unwrap();
+            assert!(ym.poll_device_login(&d.device_code).await.unwrap().is_none());
+        });
+    }
 
     #[test]
     fn ids_are_validated() {

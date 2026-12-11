@@ -453,22 +453,34 @@
           "markdownDescription": "Enables the like_track command without any pre-configured scope."
         },
         {
-          "description": "Enables the login_browser command without any pre-configured scope.",
+          "description": "Enables the login_cancel command without any pre-configured scope.",
           "type": "string",
-          "const": "allow-login-browser",
-          "markdownDescription": "Enables the login_browser command without any pre-configured scope."
+          "const": "allow-login-cancel",
+          "markdownDescription": "Enables the login_cancel command without any pre-configured scope."
         },
         {
-          "description": "Enables the login_password command without any pre-configured scope.",
+          "description": "Enables the login_open command without any pre-configured scope.",
           "type": "string",
-          "const": "allow-login-password",
-          "markdownDescription": "Enables the login_password command without any pre-configured scope."
+          "const": "allow-login-open",
+          "markdownDescription": "Enables the login_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the login_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-login-start",
+          "markdownDescription": "Enables the login_start command without any pre-configured scope."
         },
         {
           "description": "Enables the login_token command without any pre-configured scope.",
           "type": "string",
           "const": "allow-login-token",
           "markdownDescription": "Enables the login_token command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the login_wait command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-login-wait",
+          "markdownDescription": "Enables the login_wait command without any pre-configured scope."
         },
         {
           "description": "Enables the logout command without any pre-configured scope.",
@@ -481,6 +493,24 @@
           "type": "string",
           "const": "allow-open-releases",
           "markdownDescription": "Enables the open_releases command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the overlay_push command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-overlay-push",
+          "markdownDescription": "Enables the overlay_push command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the overlay_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-overlay-start",
+          "markdownDescription": "Enables the overlay_start command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the overlay_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-overlay-stop",
+          "markdownDescription": "Enables the overlay_stop command without any pre-configured scope."
         },
         {
           "description": "Enables the prefetch_track command without any pre-configured scope.",
@@ -675,22 +705,34 @@
           "markdownDescription": "Denies the like_track command without any pre-configured scope."
         },
         {
-          "description": "Denies the login_browser command without any pre-configured scope.",
+          "description": "Denies the login_cancel command without any pre-configured scope.",
           "type": "string",
-          "const": "deny-login-browser",
-          "markdownDescription": "Denies the login_browser command without any pre-configured scope."
+          "const": "deny-login-cancel",
+          "markdownDescription": "Denies the login_cancel command without any pre-configured scope."
         },
         {
-          "description": "Denies the login_password command without any pre-configured scope.",
+          "description": "Denies the login_open command without any pre-configured scope.",
           "type": "string",
-          "const": "deny-login-password",
-          "markdownDescription": "Denies the login_password command without any pre-configured scope."
+          "const": "deny-login-open",
+          "markdownDescription": "Denies the login_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the login_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-login-start",
+          "markdownDescription": "Denies the login_start command without any pre-configured scope."
         },
         {
           "description": "Denies the login_token command without any pre-configured scope.",
           "type": "string",
           "const": "deny-login-token",
           "markdownDescription": "Denies the login_token command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the login_wait command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-login-wait",
+          "markdownDescription": "Denies the login_wait command without any pre-configured scope."
         },
         {
           "description": "Denies the logout command without any pre-configured scope.",
@@ -703,6 +745,24 @@
           "type": "string",
           "const": "deny-open-releases",
           "markdownDescription": "Denies the open_releases command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the overlay_push command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-overlay-push",
+          "markdownDescription": "Denies the overlay_push command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the overlay_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-overlay-start",
+          "markdownDescription": "Denies the overlay_start command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the overlay_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-overlay-stop",
+          "markdownDescription": "Denies the overlay_stop command without any pre-configured scope."
         },
         {
           "description": "Denies the prefetch_track command without any pre-configured scope.",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-overlay-push"
+description = "Enables the overlay_push command without any pre-configured scope."
+commands.allow = ["overlay_push"]
+
+[[permission]]
+identifier = "deny-overlay-push"
+description = "Denies the overlay_push command without any pre-configured scope."
+commands.deny = ["overlay_push"]

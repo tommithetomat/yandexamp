@@ -2,9 +2,11 @@
 // unless capabilities/ grants it to a specific window.
 const COMMANDS: &[&str] = &[
     "restore_session",
-    "login_password",
+    "login_start",
+    "login_open",
+    "login_wait",
+    "login_cancel",
     "login_token",
-    "login_browser",
     "logout",
     "search",
     "track_stream_url",
@@ -32,6 +34,9 @@ const COMMANDS: &[&str] = &[
     "get_album_tracks",
     "check_update",
     "open_releases",
+    "overlay_start",
+    "overlay_stop",
+    "overlay_push",
     "win_set_height",
     "win_set_width",
     "win_layout",

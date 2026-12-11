@@ -1,19 +1,25 @@
+#[cfg(target_os = "macos")]
+mod mac_window;
+mod overlay;
 mod stream;
 mod vault;
 mod yandex;
 
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Instant;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
 use tauri_plugin_opener::OpenerExt;
-use yandex::{err, Yandex, R};
+use yandex::{err, DeviceLogin, Yandex, R};
 use zeroize::Zeroizing;
 
 pub struct AppState {
     pub ym: Arc<Yandex>,
     pub cache: Arc<stream::Cache>,
+    login: StdMutex<Option<DeviceLogin>>,
+    overlay: overlay::Overlay,
 }
 type St<'a> = State<'a, AppState>;
 
@@ -35,14 +41,6 @@ async fn accept_session(ym: &Yandex) -> R<()> {
     persist(ym).await
 }
 
-fn token_from_url(url: &str) -> Option<String> {
-    let (_, fragment) = url.split_once('#')?;
-    url::form_urlencoded::parse(fragment.as_bytes())
-        .find(|(k, _)| k == "access_token")
-        .map(|(_, v)| v.into_owned())
-        .filter(|t| !t.is_empty())
-}
-
 // ---------- session ----------
 
 #[tauri::command]
@@ -62,88 +60,76 @@ async fn restore_session(st: St<'_>) -> R<bool> {
 }
 
 #[tauri::command]
-async fn login_password(st: St<'_>, username: String, password: String) -> R<()> {
-    let password = Zeroizing::new(password);
-    st.ym.login_password(username.trim(), &password).await?;
-    accept_session(&st.ym).await
-}
-
-#[tauri::command]
 async fn login_token(st: St<'_>, token: String) -> R<()> {
     let token = Zeroizing::new(token.trim().to_string());
     if token.is_empty() || token.len() > 400 || token.chars().any(char::is_whitespace) {
         return Err("Это не похоже на токен".into());
     }
+    set_pending_login(&st, None)?;
     st.ym.set_token(token, None).await;
     accept_session(&st.ym).await
 }
 
-/// Opens Yandex's own login page in a separate window. That window has no
-/// access to the app's commands (see capabilities/), and we inject nothing into
-/// it — we only watch its address for the token in the redirect.
+fn pending_login(st: &AppState) -> R<Option<DeviceLogin>> {
+    Ok(st.login.lock().map_err(err)?.clone())
+}
+
+fn set_pending_login(st: &AppState, login: Option<DeviceLogin>) -> R<()> {
+    *st.login.lock().map_err(err)? = login;
+    Ok(())
+}
+
+/// Step 1: get a code for the user to enter on Yandex's page.
 #[tauri::command]
-async fn login_browser(app: AppHandle, st: St<'_>) -> R<()> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<R<String>>();
-    let tx = Arc::new(StdMutex::new(Some(tx)));
-    let send = move |r: R<String>| {
-        if let Some(t) = tx.lock().ok().and_then(|mut g| g.take()) {
-            let _ = t.send(r);
+async fn login_start(st: St<'_>) -> R<Value> {
+    let d = st.ym.start_device_login().await?;
+    let shown = json!({ "code": d.user_code, "url": d.url, "expiresIn": d.lifetime.as_secs() });
+    set_pending_login(&st, Some(d))?;
+    Ok(shown)
+}
+
+/// Step 2: open that page in the user's own browser.
+#[tauri::command]
+fn login_open(app: AppHandle, st: St<'_>) -> R<()> {
+    let d = pending_login(&st)?.ok_or("Вход отменён")?;
+    app.opener().open_url(d.url, None::<&str>).map_err(err)
+}
+
+/// Step 3: wait until the code is confirmed, cancelled, replaced or expired.
+#[tauri::command]
+async fn login_wait(window: WebviewWindow, st: St<'_>) -> R<()> {
+    let d = pending_login(&st)?.ok_or("Вход отменён")?;
+    let active = || pending_login(&st).map(|p| p.is_some_and(|p| p.device_code == d.device_code));
+    let deadline = Instant::now() + d.lifetime;
+    let result = loop {
+        tokio::time::sleep(d.interval).await;
+        if !active()? {
+            return Err("Вход отменён".into());
+        }
+        if Instant::now() >= deadline {
+            break Err(yandex::CODE_EXPIRED.to_string());
+        }
+        match st.ym.poll_device_login(&d.device_code).await {
+            Ok(None) => {}
+            Ok(Some(token)) => break Ok(token),
+            Err(e) => break Err(e),
         }
     };
-
-    if let Some(old) = app.get_webview_window("auth") {
-        let _ = old.close();
+    if !active()? {
+        return Err("Вход отменён".into()); // cancelled during the last request
     }
-    let url = format!(
-        "https://oauth.yandex.ru/authorize?response_type=token&client_id={}&force_confirm=0",
-        yandex::OAUTH2_ID
-    );
-    let on_nav = send.clone();
-    let win = WebviewWindowBuilder::new(&app, "auth", WebviewUrl::External(url.parse().map_err(err)?))
-        .title("Вход в Яндекс")
-        .inner_size(520.0, 720.0)
-        .center()
-        .on_navigation(move |u| match token_from_url(u.as_str()) {
-            Some(t) => {
-                on_nav(Ok(t));
-                false // don't follow the redirect, we have what we need
-            }
-            None => true,
-        })
-        .build()
-        .map_err(err)?;
+    set_pending_login(&st, None)?;
+    st.ym.set_token(result?, None).await;
+    accept_session(&st.ym).await?;
+    // The user is in the browser now — bring them back to the player
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
 
-    let on_close = send.clone();
-    win.on_window_event(move |e| {
-        if let tauri::WindowEvent::Destroyed = e {
-            on_close(Err("Окно авторизации закрыто".into()));
-        }
-    });
-    // Some redirects only surface in the address after load — poll it as well
-    let (poll_win, on_poll) = (win.clone(), send.clone());
-    tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-            match poll_win.url() {
-                Ok(u) => {
-                    if let Some(t) = token_from_url(u.as_str()) {
-                        on_poll(Ok(t));
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
-    let result = rx.await.map_err(|_| "Вход отменён".to_string())?;
-    let _ = win.close();
-    let token = Zeroizing::new(result?);
-    // Prefer a fresh music token bound to this device; fall back to the one we got
-    if st.ym.exchange_for_music(&token).await.is_err() {
-        st.ym.set_token(token, None).await;
-    }
-    accept_session(&st.ym).await
+#[tauri::command]
+fn login_cancel(st: St<'_>) -> R<()> {
+    set_pending_login(&st, None)
 }
 
 #[tauri::command]
@@ -342,6 +328,23 @@ fn open_releases(app: AppHandle, url: String) -> R<()> {
     app.opener().open_url(target, None::<&str>).map_err(err)
 }
 
+// ---------- stream widget ----------
+
+#[tauri::command]
+async fn overlay_start(st: St<'_>) -> R<String> {
+    st.overlay.start(overlay::PORT).await
+}
+
+#[tauri::command]
+fn overlay_stop(st: St<'_>) {
+    st.overlay.stop();
+}
+
+#[tauri::command]
+fn overlay_push(st: St<'_>, state: Option<Value>, frame: Value) -> usize {
+    st.overlay.push(state, &frame)
+}
+
 // ---------- window ----------
 
 fn resize(win: &WebviewWindow, width: Option<f64>, height: Option<f64>) -> R<()> {
@@ -465,15 +468,17 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { ym: Arc::new(Yandex::new()), cache: Default::default() })
+        .manage(AppState { ym: Arc::new(Yandex::new()), cache: Default::default(), login: Default::default(), overlay: Default::default() })
         .register_asynchronous_uri_scheme_protocol("yamp", |ctx, req, responder| {
             stream::handle(ctx.app_handle(), req, responder)
         })
         .invoke_handler(tauri::generate_handler![
             restore_session,
-            login_password,
+            login_start,
+            login_open,
+            login_wait,
+            login_cancel,
             login_token,
-            login_browser,
             logout,
             search,
             track_stream_url,
@@ -501,6 +506,9 @@ pub fn run() {
             get_album_tracks,
             check_update,
             open_releases,
+            overlay_start,
+            overlay_stop,
+            overlay_push,
             win_set_height,
             win_set_width,
             win_layout,
@@ -510,6 +518,10 @@ pub fn run() {
         ])
         .setup(|app| {
             build_tray(app)?;
+            #[cfg(target_os = "macos")]
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = mac_window::round_corners(&w); // cosmetic: never worth failing the start
+            }
             if stream::wants_local() {
                 let state = app.state::<AppState>();
                 let (ym, cache) = (state.ym.clone(), state.cache.clone());
@@ -526,14 +538,6 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn token_is_taken_from_redirect_fragment() {
-        let u = "https://music.yandex.ru/#access_token=y0_AbC-123&token_type=bearer&expires_in=31536000";
-        assert_eq!(token_from_url(u).as_deref(), Some("y0_AbC-123"));
-        assert_eq!(token_from_url("https://oauth.yandex.ru/authorize?access_token=nope"), None);
-        assert_eq!(token_from_url("https://music.yandex.ru/#access_token="), None);
-    }
 
     #[test]
     fn versions_compare_numerically() {

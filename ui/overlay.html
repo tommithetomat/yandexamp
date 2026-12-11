@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru" data-finish="aluminium">
+<head>
+<meta charset="utf-8">
+<title>YandexAmp — виджет для OBS</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="overlay.css">
+</head>
+<body>
+<div id="ov" class="off" data-style="display">
+  <div class="glass display" data-for="display">
+    <div class="np">
+      <div class="vinyl"><span class="vinyl-dot"></span><div class="vinyl-label" id="vinyl-label"></div></div>
+      <div class="np-info">
+        <div class="leds"><span class="led-state"><i></i><b id="state">STOP</b></span><span class="led on">ST</span><span class="led on">320K</span><span class="led on">44.1</span><span class="led" id="led-eq">EQ</span><span class="led" id="led-wave">WAVE</span></div>
+        <div class="np-title ti"><span></span></div>
+        <div class="np-sub"><span id="artist"></span><span id="dot" aria-hidden="true">·</span><span id="np-source"></span></div>
+        <div class="grow"></div>
+        <div class="np-time"><span id="t-cur" class="tm"></span><span id="t-left" class="tm"></span></div>
+      </div>
+    </div>
+    <div class="viz"><canvas></canvas><p class="viz-lyric hidden" id="lyric"><span></span></p></div>
+  </div>
+  <div class="pill" data-for="pill">
+    <canvas></canvas>
+    <div class="lay base"><i class="disc art"></i><div class="txt"><b class="ti"><span></span></b><span class="ln"></span></div><em class="tm clock"></em></div>
+    <div class="lay fill" aria-hidden="true"><i class="disc art"></i><div class="txt"><b class="ti"><span></span></b><span class="ln plain"></span></div><em class="tm clock"></em></div>
+  </div>
+  <div class="vin" data-for="vinyl">
+    <div class="rec"><i></i></div><div class="slv art"></div>
+    <div class="txt"><b class="ti"><span></span></b><span class="ln"></span></div>
+    <canvas></canvas>
+  </div>
+  <div class="neon" data-for="neon">
+    <canvas></canvas>
+    <div class="txt"><b class="ti"><span></span></b><span class="ln"></span></div>
+  </div>
+</div>
+<script src="viz.js"></script>
+<script src="overlay.js"></script>
+</body>
+</html>

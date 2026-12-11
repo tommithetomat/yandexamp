@@ -30,11 +30,18 @@
       checkUpdate: () => invoke('check_update').catch(() => ({ newer: false })),
       openReleases: (url) => invoke('open_releases', { url: String(url || '') }),
     },
+    overlay: {
+      start: () => data('overlay_start'),
+      stop: () => ok('overlay_stop'),
+      push: (state, frame) => data('overlay_push', { state, frame }),
+    },
     yandex: {
       restoreSession: () => invoke('restore_session').then((s) => ({ success: !!s }), () => ({ success: false })),
-      login: (username, password) => ok('login_password', { username, password }),
       loginWithToken: (token) => ok('login_token', { token }),
-      loginBrowser: () => ok('login_browser'),
+      loginStart: () => data('login_start'),
+      loginOpen: () => ok('login_open'),
+      loginWait: () => ok('login_wait'),
+      loginCancel: () => ok('login_cancel'),
       logout: () => ok('logout'),
       search: (query) => data('search', { query }),
       getTrackUrl: (trackId) =>

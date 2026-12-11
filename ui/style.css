@@ -133,6 +133,11 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 .login-main { height: 52px; grid-auto-flow: column; justify-content: center; gap: 10px; font-size: 15px; font-weight: 600; border-radius: 12px; }
 .login-main:disabled { opacity: .7; cursor: progress; }
 .login-note { margin: -4px 0 2px; font-size: 12px; color: var(--ink2); text-align: center; text-wrap: balance; }
+.login-code { display: flex; flex-direction: column; gap: 10px; text-align: center; }
+.login-code p { margin: 0; font-size: 13px; color: var(--ink2); }
+.login-code-value { padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--well); color: var(--ink); font: 700 30px/1.3 'Consolas', 'Menlo', monospace; letter-spacing: .12em; user-select: text; }
+.login-code .login-code-status { font-size: 12px; font-variant-numeric: tabular-nums; }
+.login-cancel { height: 38px; font-weight: 600; }
 .alt { border: 1px solid var(--line); border-radius: 10px; }
 .alt summary { padding: 10px 14px; cursor: pointer; font-weight: 500; color: var(--ink2); }
 .alt[open] summary { color: var(--ink); }
@@ -419,7 +424,7 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 
 /* stage: the track's clip, or its cover over the visualizer, with karaoke lyrics */
 .stage-wrap { flex: 1; min-height: 0; padding: 0 14px 14px; display: flex; }
-.stage { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 14px; background: var(--scr); color: #fff; isolation: isolate; }
+.stage { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 14px; -webkit-clip-path: inset(0 round 14px); clip-path: inset(0 round 14px); background: var(--scr); color: #fff; isolation: isolate; } /* clip-path: Safari ignores the radius for blurred and blended children */
 .stage-bg { position: absolute; inset: -12%; width: 124%; height: 124%; object-fit: cover; filter: blur(30px) saturate(1.35) brightness(.5); opacity: 0; transition: opacity .6s ease; animation: drift 24s ease-in-out infinite alternate; }
 .stage.has-art .stage-bg { opacity: 1; }
 @keyframes drift { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.12) translate(-3%, 2%); } }
@@ -449,12 +454,14 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 
 /* vertical mini */
 .miniv { padding: 0 14px 16px; gap: 12px; border: 1px solid var(--line); }
+/* macOS: the window itself is rounded (mac_window.rs), so are its outlines */
+.mac .mini, .mac .miniv { border-radius: 12px; }
 .mv-head { height: 46px; flex: none; display: flex; align-items: center; gap: 4px; margin: 0 -6px 0 0; }
 .mv-head .brand { min-width: 0; flex: 1; gap: 8px; }
 .mv-head .logo { width: 20px; height: 20px; }
 .mv-head .wordmark { font-size: 11px; }
 .mv-bezel { flex: 1; min-height: 0; padding: 6px; display: flex; }
-.mv-bezel .stage { border-radius: 12px; }
+.mv-bezel .stage { border-radius: 12px; -webkit-clip-path: inset(0 round 12px); clip-path: inset(0 round 12px); }
 .mv-bezel .l-now { font-size: 19px; }
 .mv-bezel .stage-art { top: 50%; width: 44%; }
 .mv-bezel .stage.has-lyrics .stage-art { top: 30%; width: 38%; }
@@ -537,6 +544,15 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 .viz-card span { display: flex; align-items: baseline; gap: 8px; padding: 0 3px; font-size: 12.5px; font-weight: 500; }
 .viz-card b { font-family: 'Doto', monospace; font-weight: 800; font-size: 12px; color: var(--ink2); }
 .viz-card[aria-checked="true"] b { color: var(--led); }
+.ov-link { display: flex; flex-direction: column; gap: 8px; }
+.ov-row { display: flex; gap: 8px; }
+.ov-row output { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--well); font: 13px/32px 'Consolas', 'Menlo', monospace; user-select: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-row .key { flex: none; height: 34px; padding: 0 14px; font-weight: 600; }
+.ov-link .pick { width: 160px; background: var(--well); border-color: var(--line); color: var(--ink); }
+.ov-link .pick .ic { color: var(--ink2); }
+.ov-link > small { font-size: 12px; color: var(--ink2); text-wrap: pretty; }
+.ov-error { margin: 0; font-size: 12px; color: var(--led); }
+.ov-error:empty { display: none; }
 .about { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .about > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .about b { font-size: 13.5px; font-weight: 600; }
