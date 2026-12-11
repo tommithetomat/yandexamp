@@ -514,3 +514,17 @@ function drawViz(canvas, mode, opt = {}) {
   DRAW[mode](c, w, h, d, vstate(canvas), bg, opt)
   c.restore()
 }
+
+// The lyric line at a moment of the track: lines are { t, text } in order
+function lyricAt(L, time) {
+  const now = time + 0.2
+  let idx = -1
+  for (let i = 0; i < L.length; i++) {
+    if (L[i].t <= now) idx = i
+    else break
+  }
+  const t0 = idx >= 0 ? L[idx].t : 0, t1 = L[idx + 1] ? L[idx + 1].t : t0 + 6
+  // a line is "sung" over most of its slot, not all of it — reads more naturally
+  const p = idx < 0 ? 0 : Math.min(1, (now - t0) / Math.max(0.5, (t1 - t0) * 0.85))
+  return { idx, p }
+}

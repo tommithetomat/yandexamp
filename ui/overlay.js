@@ -116,6 +116,7 @@ function onState(s) {
   for (const k of ['--trace', '--v2', '--led']) s.vars[k] ? root.style.setProperty(k, s.vars[k]) : root.style.removeProperty(k)
   readColors()
   viz = s.viz
+  lines = s.lines
   document.body.classList.toggle('playing', s.play === 'play')
   $('#state').textContent = { play: 'PLAY', pause: 'PAUSE', load: 'LOAD' }[s.play] || 'STOP'
   $('#led-eq').classList.toggle('on', s.eq)
@@ -128,37 +129,49 @@ function onState(s) {
   $('#ov').classList.remove('off')
 }
 
-let lastSec = -1, lastDur = -1
+let clock = null // the last frame's time, and when it was taken
 function onFrame(f) {
   feedLevels(f.l || QUIET)
   wave = f.w || null
-  const sec = Math.floor(f.t)
-  if (sec !== lastSec || f.d !== lastDur) {
-    lastSec = sec
-    lastDur = f.d
-    $('#t-cur').innerHTML = tmh(f.t)
-    for (const el of $$('.clock')) el.innerHTML = tmh(f.t)
-    $('#t-left').innerHTML = '-' + tmh(f.d - f.t)
-  }
-  root.style.setProperty('--prog', f.d > 0 ? Math.min(1, f.t / f.d).toFixed(4) : 0)
-  root.style.setProperty('--p', f.p || 0)
-  if (lyric !== (f.y || '')) {
-    lyric = f.y || ''
-    if (!swap) showLine()
-  }
-  const el = $('#lyric'), span = el.firstElementChild
-  el.classList.toggle('hidden', !f.y)
-  if (f.y) {
-    if (span.textContent !== f.y) span.textContent = f.y
-    span.style.setProperty('--p', f.p)
-  }
+  clock = f
   dirty = true
+}
+
+// Time and lyrics run by this page's own clock: a frame that came late
+// carries the moment it was made, so it's no less exact
+let lines = null, lastSec = -1, lastDur = -1, lastProg = '', lastP = ''
+function tick() {
+  if (!clock) return
+  const late = clock.run ? Math.min(5, Math.max(0, (Date.now() - clock.at) / 1000)) : 0
+  const t = clock.t + late, d = clock.d, sec = Math.floor(t)
+  if (sec !== lastSec || d !== lastDur) {
+    lastSec = sec
+    lastDur = d
+    $('#t-cur').innerHTML = tmh(t)
+    for (const el of $$('.clock')) el.innerHTML = tmh(t)
+    $('#t-left').innerHTML = '-' + tmh(d - t)
+  }
+  const prog = d > 0 ? Math.min(1, t / d).toFixed(4) : '0'
+  if (prog !== lastProg) root.style.setProperty('--prog', lastProg = prog)
+
+  const K = lines ? lyricAt(lines, t) : null
+  const text = K && K.idx >= 0 ? lines[K.idx].text : '', p = text ? K.p.toFixed(3) : '0'
+  if (p !== lastP) root.style.setProperty('--p', lastP = p)
+  const el = $('#lyric'), span = el.firstElementChild
+  if (lyric !== text) {
+    lyric = text
+    if (!swap) showLine()
+    el.classList.toggle('hidden', !text)
+    span.textContent = text
+  }
+  if (text) span.style.setProperty('--p', p)
 }
 
 // Frames arrive 30 times a second; draw each one at most once
 let dirty = false
 function loop() {
   requestAnimationFrame(loop)
+  tick()
   if (!dirty) return
   dirty = false
   drawViz($(`[data-for="${look}"] canvas`), viz)

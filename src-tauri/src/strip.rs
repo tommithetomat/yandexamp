@@ -31,6 +31,7 @@ fn window(app: &AppHandle, w: f64, h: f64) -> R<WebviewWindow> {
         .focused(false)
         .focusable(false)
         .accept_first_mouse(true)
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
         .build()
         .map_err(err)
 }

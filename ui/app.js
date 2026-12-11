@@ -1222,17 +1222,7 @@ function parseLrc(s) {
 // Where we are in the synced lyrics: line index and how far into it (0…1)
 function lyricNow() {
   if (!LY.lines) return null
-  const now = (audio.currentTime || 0) + 0.2
-  const L = LY.lines
-  let idx = -1
-  for (let i = 0; i < L.length; i++) {
-    if (L[i].t <= now) idx = i
-    else break
-  }
-  const t0 = idx >= 0 ? L[idx].t : 0, t1 = L[idx + 1] ? L[idx + 1].t : t0 + 6
-  // a line is "sung" over most of its slot, not all of it — reads more naturally
-  const p = idx < 0 ? 0 : Math.min(1, (now - t0) / Math.max(0.5, (t1 - t0) * 0.85))
-  return { idx, p }
+  return lyricAt(LY.lines, audio.currentTime || 0)
 }
 function paintLyrics(K) {
   if (!K || S.tab !== 'lyrics') return
@@ -1731,7 +1721,8 @@ function syncFeed() {
     if (FEED.busy) return
     FEED.busy = true
     try {
-      if (STRIP.shown) pushStrip()
+      // Waits for each send: frames never pile up behind a slow one
+      if (STRIP.shown) await pushStrip()
       if (OV.ready) await pushOverlay()
     } finally { FEED.busy = false }
   }
@@ -1779,18 +1770,20 @@ const OV_STYLES = [
 ]
 const ovStyle = () => OV_STYLES.find((s) => s.id === S.cfg.ovStyle) || OV_STYLES[0]
 const ovViz = () => (VIZ[S.cfg.ovViz] ? S.cfg.ovViz : S.viz)
-function feedState(style, viz) {
+function feedState(style, viz, lyrics) {
   const t = S.queue[S.cur], css = document.documentElement.style, vars = {}
   for (const k of ['--trace', '--v2', '--led']) { const v = css.getPropertyValue(k); if (v) vars[k] = v }
   return {
     title: t ? t.title : '', artist: t ? t.artist : '', cover: t ? cover(t.coverUri, 200) : '',
     label: t ? initials(t.artist) : '', source: S.source || '', play: playState,
     eq: S.eqOn, wave: !!S.wave, style, viz, finish: S.finish, vars,
+    // The page follows the lyrics by its own clock, so late frames don't delay them
+    lines: lyrics && t && LY.id === t.id && LY.lines ? LY.lines : null,
   }
 }
-function feedFrame(viz, lyrics) {
+function feedFrame(viz) {
   const dur = audio.duration && isFinite(audio.duration) ? audio.duration : S.dur
-  const frame = { t: audio.currentTime || 0, d: dur || 0 }
+  const frame = { t: audio.currentTime || 0, d: dur || 0, at: Date.now(), run: playState === 'play' && !audio.paused }
   if (N) {
     if (!FEED.an) {
       // Its own analyser: reading the display's one twice as often would change its smoothing
@@ -1805,16 +1798,13 @@ function feedFrame(viz, lyrics) {
     frame.l = Array.from(FEED.bands, (v) => Math.round(v * 1000) / 1000)
     if (OV_WAVE.includes(viz)) frame.w = Array.from(wavePoints(OV_WAVE_N), (v) => Math.round(v * 128))
   }
-  const K = lyrics ? lyricNow() : null
-  const line = K && K.idx >= 0 ? LY.lines[K.idx].text : ''
-  if (line) { frame.y = line; frame.p = Math.round(K.p * 1000) / 1000 }
   return frame
 }
 async function pushOverlay() {
   // While no page is open, only look for one every second
   if (OV.idle > 0 && --OV.idle > 0) return
-  const state = feedState(ovStyle().id, ovViz()), key = JSON.stringify(state)
-  const r = await api.overlay.push(key === OV.last ? null : state, feedFrame(ovViz(), S.cfg.ovLyric))
+  const state = feedState(ovStyle().id, ovViz(), S.cfg.ovLyric), key = JSON.stringify(state)
+  const r = await api.overlay.push(key === OV.last ? null : state, feedFrame(ovViz()))
   if (r.success) OV.last = key
   OV.idle = r.data > 0 ? 0 : 30
 }
@@ -1851,13 +1841,13 @@ async function syncStrip() {
 }
 function pushStrip() {
   if (!wantStrip()) return syncStrip()
-  const state = feedState(stripStyle().id, stripViz()), key = JSON.stringify(state)
+  const state = feedState(stripStyle().id, stripViz(), S.cfg.stripLyric), key = JSON.stringify(state)
   // Repeated every second: a page that has just loaded missed the first one
   if (key !== STRIP.last || ++STRIP.n % 30 === 0) {
     STRIP.last = key
     api.strip.send('state', state)
   }
-  api.strip.send('frame', feedFrame(stripViz(), S.cfg.stripLyric))
+  return api.strip.send('frame', feedFrame(stripViz()))
 }
 function initStrip() {
   if (!api.strip) return
