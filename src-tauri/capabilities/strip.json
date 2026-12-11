@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "strip-window",
+  "description": "The floating strip only listens, moves itself and brings the player back.",
+  "windows": ["strip"],
+  "permissions": [
+    "core:event:allow-listen",
+    "allow-strip-drag",
+    "allow-strip-activate"
+  ]
+}

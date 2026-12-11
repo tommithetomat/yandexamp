@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-strip-drag"
+description = "Enables the strip_drag command without any pre-configured scope."
+commands.allow = ["strip_drag"]
+
+[[permission]]
+identifier = "deny-strip-drag"
+description = "Denies the strip_drag command without any pre-configured scope."
+commands.deny = ["strip_drag"]

@@ -543,6 +543,30 @@
           "markdownDescription": "Enables the set_wave_settings command without any pre-configured scope."
         },
         {
+          "description": "Enables the strip_activate command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-strip-activate",
+          "markdownDescription": "Enables the strip_activate command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the strip_drag command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-strip-drag",
+          "markdownDescription": "Enables the strip_drag command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the strip_hide command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-strip-hide",
+          "markdownDescription": "Enables the strip_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the strip_show command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-strip-show",
+          "markdownDescription": "Enables the strip_show command without any pre-configured scope."
+        },
+        {
           "description": "Enables the track_stream_url command without any pre-configured scope.",
           "type": "string",
           "const": "allow-track-stream-url",
@@ -793,6 +817,30 @@
           "type": "string",
           "const": "deny-set-wave-settings",
           "markdownDescription": "Denies the set_wave_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the strip_activate command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-strip-activate",
+          "markdownDescription": "Denies the strip_activate command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the strip_drag command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-strip-drag",
+          "markdownDescription": "Denies the strip_drag command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the strip_hide command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-strip-hide",
+          "markdownDescription": "Denies the strip_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the strip_show command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-strip-show",
+          "markdownDescription": "Denies the strip_show command without any pre-configured scope."
         },
         {
           "description": "Denies the track_stream_url command without any pre-configured scope.",

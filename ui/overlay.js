@@ -164,11 +164,30 @@ function loop() {
   drawViz($(`[data-for="${look}"] canvas`), viz)
 }
 
-// The player was closed or the widget turned off: hide until it's back
-const es = new EventSource('events')
-es.addEventListener('state', (e) => onState(JSON.parse(e.data)))
-es.addEventListener('frame', (e) => onFrame(JSON.parse(e.data)))
-es.onerror = () => $('#ov').classList.add('off')
+if (window.__TAURI__) {
+  // The player's floating strip: drag to move, double click to open the player
+  const { core, event } = window.__TAURI__
+  document.body.classList.add('strip')
+  event.listen('strip-state', (e) => onState(e.payload))
+  event.listen('strip-frame', (e) => onFrame(e.payload))
+  addEventListener('contextmenu', (e) => e.preventDefault())
+  addEventListener('dblclick', () => core.invoke('strip_activate'))
+  // Dragging starts after a small move: the system's drag swallows the clicks
+  let from = null
+  addEventListener('mousedown', (e) => { from = e.button === 0 ? e : null })
+  addEventListener('mouseup', () => { from = null })
+  addEventListener('mousemove', (e) => {
+    if (!from || Math.hypot(e.screenX - from.screenX, e.screenY - from.screenY) < 4) return
+    from = null
+    core.invoke('strip_drag')
+  })
+} else {
+  // OBS. The player was closed or the widget turned off: hide until it's back
+  const es = new EventSource('events')
+  es.addEventListener('state', (e) => onState(JSON.parse(e.data)))
+  es.addEventListener('frame', (e) => onFrame(JSON.parse(e.data)))
+  es.onerror = () => $('#ov').classList.add('off')
+}
 
 readColors()
 resize()

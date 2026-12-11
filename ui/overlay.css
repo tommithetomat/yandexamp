@@ -62,3 +62,9 @@ body:not(.playing) .disc, body:not(.playing) .rec i, body:not(.playing) .ti.marq
 .neon .ln { font-size: 16px; font-weight: 600; line-height: 1.4; }
 .neon.flick .ti { animation: flick .9s steps(1); }
 @keyframes flick { 0%, 18%, 24%, 48%, 54% { opacity: .12; } 10%, 21%, 36%, 51%, 62% { opacity: 1; } }
+
+/* the player's floating strip (not OBS) */
+body.strip { cursor: grab; user-select: none; -webkit-user-select: none; overflow: hidden; }
+body.strip:active { cursor: grabbing; }
+/* on the desktop anything may be behind the text, white pages too */
+.strip .vin { background: rgba(14,15,18,.9); border-radius: 12px; padding-right: 14px; }

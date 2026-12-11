@@ -344,6 +344,17 @@
         <label class="set-row"><span><b>Поверх всех окон</b><small>Мини-плеер не прячется за другими окнами</small></span><input type="checkbox" class="switch" data-cfg="miniPin"></label>
       </section>
       <section class="set-sec">
+        <h3>Плавающая полоска</h3>
+        <label class="set-row"><span><b>Показывать поверх окон</b><small>Появляется, когда вы переходите в другое окно. Не работает в мини-режиме</small></span><input type="checkbox" class="switch" data-cfg="strip"></label>
+        <div class="ov-link hidden" id="strip-opts">
+          <div class="set-row"><span><b id="lbl-strip-style">Вид полоски</b></span><button class="pick" id="strip-style" aria-haspopup="menu" aria-labelledby="lbl-strip-style strip-style"><span></span><svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+          <div class="set-row"><span><b id="lbl-strip-size">Размер</b></span><button class="pick" id="strip-size" aria-haspopup="menu" aria-labelledby="lbl-strip-size strip-size"><span></span><svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+          <div class="set-row"><span><b id="lbl-strip-viz">Визуализатор</b></span><button class="pick" id="strip-viz" aria-haspopup="menu" aria-labelledby="lbl-strip-viz strip-viz"><span></span><svg class="ic sm"><use href="#i-chev"/></svg></button></div>
+          <label class="set-row"><span><b>Текст трека</b><small>Синхронная строка, если она есть у трека</small></span><input type="checkbox" class="switch" data-cfg="stripLyric"></label>
+          <small>Перетаскивайте мышью, место запомнится. Двойной клик открывает плеер.</small>
+        </div>
+      </section>
+      <section class="set-sec">
         <h3>Стрим</h3>
         <label class="set-row"><span><b>Виджет для OBS</b><small>Трек, визуализатор и текст без кнопок: дисплей или узкая полоска</small></span><input type="checkbox" class="switch" data-cfg="overlay"></label>
         <div class="ov-link hidden" id="ov-link">

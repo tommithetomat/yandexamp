@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-strip-hide"
+description = "Enables the strip_hide command without any pre-configured scope."
+commands.allow = ["strip_hide"]
+
+[[permission]]
+identifier = "deny-strip-hide"
+description = "Denies the strip_hide command without any pre-configured scope."
+commands.deny = ["strip_hide"]

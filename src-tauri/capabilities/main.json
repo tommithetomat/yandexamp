@@ -42,6 +42,8 @@
     "allow-overlay-start",
     "allow-overlay-stop",
     "allow-overlay-push",
+    "allow-strip-show",
+    "allow-strip-hide",
     "allow-win-set-height",
     "allow-win-set-width",
     "allow-win-layout",

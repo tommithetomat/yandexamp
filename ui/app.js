@@ -84,6 +84,7 @@ const SIDE_STATIONS = 8
 const CFG = {
   coverAccent: false, side: true, eq: true, panel: true, lyricLine: true, video: true,
   mini: 'h', miniPin: true, miniLyrics: true, prefetch: true, overlay: false, ovLyric: true, ovViz: -1, ovStyle: 'display',
+  strip: false, stripStyle: 'pill', stripSize: 'm', stripViz: -1, stripLyric: true,
 }
 const EQF = BANDS.map((b) => b.f)
 
@@ -136,6 +137,7 @@ function toLogin(message) {
   S.mini = false
   show('login')
   layout('login')
+  syncStrip()
   $('#login-error').textContent = message || ''
 }
 
@@ -188,6 +190,10 @@ function applyCfg() {
   $('#ov-style span').textContent = ovStyle().label
   $('#ov-size').textContent = `ширина 700, высота ${ovStyle().h}`
   $('#ov-viz span').textContent = VIZ[S.cfg.ovViz]?.ru || 'Как в плеере'
+  $('#strip-opts').classList.toggle('hidden', !S.cfg.strip)
+  $('#strip-style span').textContent = stripStyle().label
+  $('#strip-size span').textContent = stripSize().label
+  $('#strip-viz span').textContent = VIZ[S.cfg.stripViz]?.ru || 'Как в плеере'
   for (const b of $$('.ly-toggle')) b.setAttribute('aria-pressed', String(S.cfg.miniLyrics))
   for (const b of $$('.pin-mini')) b.setAttribute('aria-pressed', String(S.cfg.miniPin))
 }
@@ -200,6 +206,7 @@ function setCfg(k, v) {
   // The mini player has its own pin, independent of the full player's
   if (k === 'miniPin' && S.mini) api.window.setPin(v)
   if (k === 'overlay') setOverlay(v)
+  if (k === 'mini' || k.startsWith('strip')) syncStrip()
 }
 function ensurePanel() {
   if (!S.cfg.panel) setCfg('panel', true)
@@ -574,6 +581,7 @@ async function playAt(i, remember = true) {
   rememberPlayed(t)
   extendWave()
   mediaMeta(t)
+  syncStrip()
   schedulePrefetch()
 }
 
@@ -1703,16 +1711,35 @@ async function setMini(on) {
   closeSettings()
   const mode = on ? (S.cfg.mini === 'v' ? 'mini-v' : 'mini') : 'player'
   show(mode)
+  syncStrip()
   await layout(mode)
   api.window.setPin(on ? S.cfg.miniPin : S.pin)
   if (!on) requestAnimationFrame(buildSeekBars)
   syncVideo()
 }
 
+// ---------- what the stream widget and the floating strip show ----------
+// Ticks come from a worker: a hidden or covered window gets no animation
+// frames and slow timers.
+const FEED = { tick: null, busy: false, an: null, bands: new Float32Array(64) }
+function syncFeed() {
+  const on = OV.ready || !!STRIP.shown
+  if (on === !!FEED.tick) return
+  if (!on) { FEED.tick.terminate(); FEED.tick = null; return }
+  FEED.tick = new Worker('ticker.js')
+  FEED.tick.onmessage = async () => {
+    if (FEED.busy) return
+    FEED.busy = true
+    try {
+      if (STRIP.shown) pushStrip()
+      if (OV.ready) await pushOverlay()
+    } finally { FEED.busy = false }
+  }
+}
+
 // ---------- stream widget (OBS) ----------
-// Mirrors the display to the page the backend serves for OBS. Ticks come from
-// a worker: a hidden or covered window gets no animation frames and slow timers.
-const OV = { on: false, tick: null, last: null, busy: false, idle: 0, an: null, bands: new Float32Array(64) }
+// Mirrors the display to the page the backend serves for OBS
+const OV = { on: false, ready: false, last: null, idle: 0 }
 const OV_WAVE = [0, 3, 7] // visualizers that draw the waveform (OSC, PHOS, ORBIT)
 const OV_WAVE_N = 200
 
@@ -1721,7 +1748,8 @@ async function setOverlay(on) {
   err.textContent = ''
   if (!on) {
     OV.on = false
-    if (OV.tick) { OV.tick.terminate(); OV.tick = null }
+    OV.ready = false
+    syncFeed()
     await api.overlay.stop()
     return renderOverlay()
   }
@@ -1738,12 +1766,12 @@ async function setOverlay(on) {
   $('#ov-url').textContent = r.data
   OV.last = null
   OV.idle = 0
-  OV.tick = new Worker('ticker.js')
-  OV.tick.onmessage = pushOverlay
+  OV.ready = true
+  syncFeed()
   renderOverlay()
 }
 function renderOverlay() {
-  $('#ov-link').classList.toggle('hidden', !OV.tick)
+  $('#ov-link').classList.toggle('hidden', !OV.ready)
 }
 const OV_STYLES = [
   { id: 'display', label: 'Дисплей', h: 280 }, { id: 'pill', label: 'Капсула', h: 80 },
@@ -1751,43 +1779,102 @@ const OV_STYLES = [
 ]
 const ovStyle = () => OV_STYLES.find((s) => s.id === S.cfg.ovStyle) || OV_STYLES[0]
 const ovViz = () => (VIZ[S.cfg.ovViz] ? S.cfg.ovViz : S.viz)
-function overlayState() {
+function feedState(style, viz) {
   const t = S.queue[S.cur], css = document.documentElement.style, vars = {}
   for (const k of ['--trace', '--v2', '--led']) { const v = css.getPropertyValue(k); if (v) vars[k] = v }
   return {
     title: t ? t.title : '', artist: t ? t.artist : '', cover: t ? cover(t.coverUri, 200) : '',
     label: t ? initials(t.artist) : '', source: S.source || '', play: playState,
-    eq: S.eqOn, wave: !!S.wave, style: ovStyle().id, viz: ovViz(), finish: S.finish, vars,
+    eq: S.eqOn, wave: !!S.wave, style, viz, finish: S.finish, vars,
   }
 }
-async function pushOverlay() {
-  // While no page is open, only look for one every second
-  if (OV.busy || (OV.idle > 0 && --OV.idle > 0)) return
-  OV.busy = true
-  const state = overlayState(), key = JSON.stringify(state)
+function feedFrame(viz, lyrics) {
   const dur = audio.duration && isFinite(audio.duration) ? audio.duration : S.dur
   const frame = { t: audio.currentTime || 0, d: dur || 0 }
   if (N) {
-    if (!OV.an) {
+    if (!FEED.an) {
       // Its own analyser: reading the display's one twice as often would change its smoothing
-      OV.an = AC.createAnalyser()
-      OV.an.fftSize = N.an.fftSize
-      OV.an.smoothingTimeConstant = N.an.smoothingTimeConstant
-      OV.an.minDecibels = N.an.minDecibels
-      OV.an.maxDecibels = N.an.maxDecibels
-      N.pan.connect(OV.an)
+      FEED.an = AC.createAnalyser()
+      FEED.an.fftSize = N.an.fftSize
+      FEED.an.smoothingTimeConstant = N.an.smoothingTimeConstant
+      FEED.an.minDecibels = N.an.minDecibels
+      FEED.an.maxDecibels = N.an.maxDecibels
+      N.pan.connect(FEED.an)
     }
-    bands(OV.an, OV.bands)
-    frame.l = Array.from(OV.bands, (v) => Math.round(v * 1000) / 1000)
-    if (OV_WAVE.includes(ovViz())) frame.w = Array.from(wavePoints(OV_WAVE_N), (v) => Math.round(v * 128))
+    bands(FEED.an, FEED.bands)
+    frame.l = Array.from(FEED.bands, (v) => Math.round(v * 1000) / 1000)
+    if (OV_WAVE.includes(viz)) frame.w = Array.from(wavePoints(OV_WAVE_N), (v) => Math.round(v * 128))
   }
-  const K = S.cfg.ovLyric ? lyricNow() : null
+  const K = lyrics ? lyricNow() : null
   const line = K && K.idx >= 0 ? LY.lines[K.idx].text : ''
   if (line) { frame.y = line; frame.p = Math.round(K.p * 1000) / 1000 }
-  const r = await api.overlay.push(key === OV.last ? null : state, frame)
+  return frame
+}
+async function pushOverlay() {
+  // While no page is open, only look for one every second
+  if (OV.idle > 0 && --OV.idle > 0) return
+  const state = feedState(ovStyle().id, ovViz()), key = JSON.stringify(state)
+  const r = await api.overlay.push(key === OV.last ? null : state, feedFrame(ovViz(), S.cfg.ovLyric))
   if (r.success) OV.last = key
   OV.idle = r.data > 0 ? 0 : 30
-  OV.busy = false
+}
+
+// ---------- floating strip ----------
+// A small window over all others while the full player isn't the active one
+const STRIP = { focused: true, shown: '', busy: false, again: false, last: null, n: 0 }
+const STRIP_STYLES = OV_STYLES.filter((s) => s.id !== 'display')
+const STRIP_SIZES = [{ id: 's', label: 'Маленькая', w: 380 }, { id: 'm', label: 'Средняя', w: 480 }, { id: 'l', label: 'Большая', w: 640 }]
+const stripStyle = () => STRIP_STYLES.find((s) => s.id === S.cfg.stripStyle) || STRIP_STYLES[0]
+const stripSize = () => STRIP_SIZES.find((s) => s.id === S.cfg.stripSize) || STRIP_SIZES[1]
+const stripViz = () => (VIZ[S.cfg.stripViz] ? S.cfg.stripViz : S.viz)
+const wantStrip = () => S.cfg.strip && !STRIP.focused && !S.mini && !!S.queue[S.cur] && !$('#player').classList.contains('hidden')
+
+async function syncStrip() {
+  if (!api.strip) return
+  STRIP.again = true
+  if (STRIP.busy) return
+  STRIP.busy = true
+  while (STRIP.again) {
+    STRIP.again = false
+    const s = stripStyle(), w = stripSize().w
+    const key = wantStrip() ? `${s.id} ${w}` : ''
+    if (key === STRIP.shown) continue
+    const r = key
+      ? await api.strip.show(w, Math.ceil((s.h * w) / 700), store.get('stripPos', null))
+      : await api.strip.hide()
+    if (!r.success) break
+    STRIP.shown = key
+    STRIP.last = null
+    syncFeed()
+  }
+  STRIP.busy = false
+}
+function pushStrip() {
+  if (!wantStrip()) return syncStrip()
+  const state = feedState(stripStyle().id, stripViz()), key = JSON.stringify(state)
+  // Repeated every second: a page that has just loaded missed the first one
+  if (key !== STRIP.last || ++STRIP.n % 30 === 0) {
+    STRIP.last = key
+    api.strip.send('state', state)
+  }
+  api.strip.send('frame', feedFrame(stripViz(), S.cfg.stripLyric))
+}
+function initStrip() {
+  if (!api.strip) return
+  let t = null
+  api.strip.onFocus((on) => {
+    STRIP.focused = on
+    clearTimeout(t)
+    // Leaving: a moment's grace, so a passing focus change doesn't flash it
+    if (on) syncStrip()
+    else t = setTimeout(syncStrip, 150)
+  })
+  let save = null
+  api.strip.onMoved((pos) => {
+    if (!STRIP.shown) return
+    clearTimeout(save)
+    save = setTimeout(() => store.set('stripPos', pos), 200)
+  })
 }
 
 // ---------- system integration ----------
@@ -1913,10 +2000,14 @@ function bind() {
   for (const b of $$('.pin-mini')) b.addEventListener('click', () => setCfg('miniPin', !S.cfg.miniPin))
   $('#settings').addEventListener('change', (e) => { const k = e.target.dataset.cfg; if (k) setCfg(k, e.target.checked) })
   $('#ov-style').addEventListener('click', (e) => openPicker(e.currentTarget, OV_STYLES, ovStyle().id, (v) => setCfg('ovStyle', v)))
-  $('#ov-viz').addEventListener('click', (e) => {
-    const list = [{ id: '-1', label: 'Как в плеере' }, ...VIZ.map((v, i) => ({ id: String(i), label: v.ru }))]
-    openPicker(e.currentTarget, list, String(S.cfg.ovViz), (v) => setCfg('ovViz', +v))
-  })
+  $('#strip-style').addEventListener('click', (e) => openPicker(e.currentTarget, STRIP_STYLES, stripStyle().id, (v) => setCfg('stripStyle', v)))
+  $('#strip-size').addEventListener('click', (e) => openPicker(e.currentTarget, STRIP_SIZES, stripSize().id, (v) => setCfg('stripSize', v)))
+  for (const [id, k] of [['#ov-viz', 'ovViz'], ['#strip-viz', 'stripViz']]) {
+    $(id).addEventListener('click', (e) => {
+      const list = [{ id: '-1', label: 'Как в плеере' }, ...VIZ.map((v, i) => ({ id: String(i), label: v.ru }))]
+      openPicker(e.currentTarget, list, String(S.cfg[k]), (v) => setCfg(k, +v))
+    })
+  }
   $('#ov-copy').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText($('#ov-url').textContent)
@@ -2048,6 +2139,7 @@ async function boot() {
   bind()
   initLogin()
   initMediaKeys()
+  initStrip()
   renderAll()
   requestAnimationFrame(loop)
   const r = await api.yandex.restoreSession()

@@ -35,6 +35,13 @@
       stop: () => ok('overlay_stop'),
       push: (state, frame) => data('overlay_push', { state, frame }),
     },
+    strip: {
+      show: (width, height, pos) => ok('strip_show', { width, height, pos }),
+      hide: () => ok('strip_hide'),
+      send: (name, payload) => window.__TAURI__.event.emitTo('strip', 'strip-' + name, payload).catch(() => {}),
+      onMoved: (cb) => { listen('strip-moved', (e) => cb(e.payload)) },
+      onFocus: (cb) => { window.__TAURI__.window.getCurrentWindow().onFocusChanged((e) => cb(e.payload)) },
+    },
     yandex: {
       restoreSession: () => invoke('restore_session').then((s) => ({ success: !!s }), () => ({ success: false })),
       loginWithToken: (token) => ok('login_token', { token }),

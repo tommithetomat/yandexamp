@@ -2,6 +2,7 @@
 mod mac_window;
 mod overlay;
 mod stream;
+mod strip;
 mod vault;
 mod yandex;
 
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use yandex::{err, DeviceLogin, Yandex, R};
 use zeroize::Zeroizing;
@@ -345,6 +346,33 @@ fn overlay_push(st: St<'_>, state: Option<Value>, frame: Value) -> usize {
     st.overlay.push(state, &frame)
 }
 
+// ---------- floating strip ----------
+
+// async: creating a window in a sync command deadlocks on Windows
+#[tauri::command]
+async fn strip_show(app: AppHandle, width: f64, height: f64, pos: Option<(i32, i32)>) -> R<()> {
+    strip::show(&app, width.clamp(200.0, 1000.0), height.clamp(30.0, 300.0), pos)
+}
+
+#[tauri::command]
+async fn strip_hide(app: AppHandle) -> R<()> {
+    strip::hide(&app)
+}
+
+#[tauri::command]
+fn strip_drag(window: WebviewWindow) -> R<()> {
+    strip::drag(&window)
+}
+
+/// Double click on the strip: back to the player.
+#[tauri::command]
+async fn strip_activate(app: AppHandle) -> R<()> {
+    let w = app.get_webview_window("main").ok_or("Нет окна плеера")?;
+    w.unminimize().map_err(err)?;
+    w.show().map_err(err)?;
+    w.set_focus().map_err(err)
+}
+
 // ---------- window ----------
 
 fn resize(win: &WebviewWindow, width: Option<f64>, height: Option<f64>) -> R<()> {
@@ -509,6 +537,10 @@ pub fn run() {
             overlay_start,
             overlay_stop,
             overlay_push,
+            strip_show,
+            strip_hide,
+            strip_activate,
+            strip_drag,
             win_set_height,
             win_set_width,
             win_layout,
@@ -516,6 +548,15 @@ pub fn run() {
             win_hide,
             win_close,
         ])
+        .on_window_event(|window, ev| match (window.label(), ev) {
+            // (hidden windows report a place far off-screen)
+            (strip::LABEL, WindowEvent::Moved(p)) if p.x > -30000 => {
+                let _ = window.emit_to("main", "strip-moved", (p.x, p.y));
+            }
+            // The strip's window mustn't keep the app running without the player
+            ("main", WindowEvent::Destroyed) => window.app_handle().exit(0),
+            _ => {}
+        })
         .setup(|app| {
             build_tray(app)?;
             #[cfg(target_os = "macos")]
