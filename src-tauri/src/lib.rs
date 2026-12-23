@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod mac_window;
 mod overlay;
+mod station;
 mod stream;
 mod strip;
 mod vault;
@@ -21,6 +22,7 @@ pub struct AppState {
     pub cache: Arc<stream::Cache>,
     login: StdMutex<Option<DeviceLogin>>,
     overlay: overlay::Overlay,
+    station: station::Station,
 }
 type St<'a> = State<'a, AppState>;
 
@@ -346,6 +348,30 @@ fn overlay_push(st: St<'_>, state: Option<Value>, frame: Value) -> usize {
     st.overlay.push(state, &frame)
 }
 
+// ---------- Yandex Station ----------
+
+#[tauri::command]
+async fn station_list(st: St<'_>) -> R<Value> {
+    st.station.list(&st.ym).await
+}
+
+#[tauri::command]
+async fn station_start(app: AppHandle, st: St<'_>, id: String) -> R<()> {
+    st.station.start(st.ym.clone(), &id, move |v| {
+        let _ = app.emit_to("main", "station", v);
+    })
+}
+
+#[tauri::command]
+fn station_stop(st: St<'_>) {
+    st.station.stop();
+}
+
+#[tauri::command]
+fn station_send(st: St<'_>, cmd: String, value: Value) -> R<String> {
+    st.station.send(&cmd, &value)
+}
+
 // ---------- floating strip ----------
 
 // async: creating a window in a sync command deadlocks on Windows
@@ -496,7 +522,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { ym: Arc::new(Yandex::new()), cache: Default::default(), login: Default::default(), overlay: Default::default() })
+        .manage(AppState { ym: Arc::new(Yandex::new()), cache: Default::default(), login: Default::default(), overlay: Default::default(), station: Default::default() })
         .register_asynchronous_uri_scheme_protocol("yamp", |ctx, req, responder| {
             stream::handle(ctx.app_handle(), req, responder)
         })
@@ -537,6 +563,10 @@ pub fn run() {
             overlay_start,
             overlay_stop,
             overlay_push,
+            station_list,
+            station_start,
+            station_stop,
+            station_send,
             strip_show,
             strip_hide,
             strip_activate,

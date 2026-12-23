@@ -35,6 +35,13 @@
       stop: () => ok('overlay_stop'),
       push: (state, frame) => data('overlay_push', { state, frame }),
     },
+    station: {
+      list: () => data('station_list'),
+      start: (stationId) => ok('station_start', { id: id(stationId) }),
+      stop: () => ok('station_stop'),
+      send: (cmd, value) => data('station_send', { cmd, value }),
+      onState: (cb) => { listen('station', (e) => cb(e.payload)) },
+    },
     strip: {
       show: (width, height, pos) => ok('strip_show', { width, height, pos }),
       hide: () => ok('strip_hide'),

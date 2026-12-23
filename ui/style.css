@@ -108,6 +108,12 @@ input, select { font: inherit; }
 .tbtn { width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; }
 .tbtn:hover { background: var(--well); }
 .tbtn[aria-pressed="true"] { background: var(--well); color: var(--led); }
+.tbtn.busy { opacity: .5; }
+/* A speaker plays: what only shapes this computer's sound steps back */
+.speaker :is(.eq, .bal), #btn-shuffle:disabled { opacity: .4; }
+.q-stale { margin: 0 14px 10px; padding: 10px 12px; border-radius: 10px; border-left: 3px solid var(--led); background: var(--well); font-size: 12.5px; line-height: 1.4; }
+.rows.stale .row { opacity: .5; }
+.rows.stale .row:is(:hover, :focus-within) { opacity: 1; }
 #btn-logout.armed { background: var(--led); color: var(--body); }
 #btn-update { aspect-ratio: auto; width: auto; height: 28px; padding: 0 10px; border-radius: 14px; font-family: 'Doto', monospace; font-weight: 800; font-size: 13px; letter-spacing: .04em; background: var(--led); color: var(--body); animation: glow 2.2s ease-in-out infinite; }
 #btn-update:hover { background: var(--led); filter: brightness(1.1); }

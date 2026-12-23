@@ -543,6 +543,30 @@
           "markdownDescription": "Enables the set_wave_settings command without any pre-configured scope."
         },
         {
+          "description": "Enables the station_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-station-list",
+          "markdownDescription": "Enables the station_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the station_send command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-station-send",
+          "markdownDescription": "Enables the station_send command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the station_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-station-start",
+          "markdownDescription": "Enables the station_start command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the station_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-station-stop",
+          "markdownDescription": "Enables the station_stop command without any pre-configured scope."
+        },
+        {
           "description": "Enables the strip_activate command without any pre-configured scope.",
           "type": "string",
           "const": "allow-strip-activate",
@@ -817,6 +841,30 @@
           "type": "string",
           "const": "deny-set-wave-settings",
           "markdownDescription": "Denies the set_wave_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the station_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-station-list",
+          "markdownDescription": "Denies the station_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the station_send command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-station-send",
+          "markdownDescription": "Denies the station_send command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the station_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-station-start",
+          "markdownDescription": "Denies the station_start command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the station_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-station-stop",
+          "markdownDescription": "Denies the station_stop command without any pre-configured scope."
         },
         {
           "description": "Denies the strip_activate command without any pre-configured scope.",

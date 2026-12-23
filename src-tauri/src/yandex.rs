@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock};
 use zeroize::Zeroizing;
 
+const GLAGOL: &str = "https://quasar.yandex.net/glagol";
 const API: &str = "https://api.music.yandex.net";
 const OAUTH: &str = "https://oauth.yandex.ru";
 const MAGIC: &str = "XGRlBW9FXlekgbPrRHuSiA";
@@ -327,6 +328,17 @@ impl Yandex {
 
     async fn get(&self, path: &str) -> R<Value> {
         let (status, body) = self.get_raw(path, CLIENT_WP).await?;
+        parse(status, &body)
+    }
+
+    /// Smart speakers live on another Yandex service, behind the same sign-in.
+    pub async fn glagol(&self, path: &str) -> R<Value> {
+        let (auth, url) = (self.auth_header().await?, format!("{GLAGOL}/{path}"));
+        let (status, body) = send_text(|| self.http.get(&url).header(AUTHORIZATION, auth.clone())).await?;
+        // Not "session expired": the music itself may well work
+        if status == 401 || status == 403 {
+            return Err("Яндекс не дал доступ к колонкам этого аккаунта".into());
+        }
         parse(status, &body)
     }
 

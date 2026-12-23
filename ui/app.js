@@ -133,6 +133,7 @@ async function layout(mode) {
   try { await api.window.layout(mode) } catch {}
 }
 function toLogin(message) {
+  spLeave()
   audio.pause()
   S.mini = false
   show('login')
@@ -169,7 +170,7 @@ function liftColor(hex) {
   return '#' + [r, g, b].map((v) => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('')
 }
 function applyAccent() {
-  const t = S.queue[S.cur]
+  const t = curTrack()
   const st = document.documentElement.style
   const col = S.cfg.coverAccent && t && /^#[0-9a-f]{6}$/i.test(t.color || '') ? liftColor(t.color) : null
   // --led also colours faders and lamps on the body: keep it on the light finish
@@ -202,7 +203,7 @@ function setCfg(k, v) {
   store.set('cfg', S.cfg)
   applyCfg()
   if (k === 'coverAccent') applyAccent()
-  if (k === 'video') stageTrack(S.queue[S.cur])
+  if (k === 'video') stageTrack(curTrack())
   // The mini player has its own pin, independent of the full player's
   if (k === 'miniPin' && S.mini) api.window.setPin(v)
   if (k === 'overlay') setOverlay(v)
@@ -473,7 +474,7 @@ function artistsOf(t) {
 }
 // Several artists on a track: the name opens a list of all of them
 function artistClick(btn) {
-  const t = S.queue[S.cur]
+  const t = curTrack()
   const list = artistsOf(t)
   if (list.length <= 1) return openArtist(t)
   openPicker(btn, list.map((a) => ({ id: a.id, label: a.name, icon: 'user' })), undefined, (id) => openArtist({ artistId: id }))
@@ -540,6 +541,7 @@ function setQueue(tracks, source, wave) {
   saveQueue()
   renderQueue()
   renderNowPlaying()
+  renderTransport()
 }
 function saveQueue() {
   store.set('queue', S.queue.slice(0, 3000))
@@ -552,6 +554,7 @@ let playSeq = 0
 async function playAt(i, remember = true) {
   const t = S.queue[i]
   if (!t) return
+  if (SP.id && !SP.up) return toast('Подключаемся к колонке…')
   ensureAudio()
   if (remember && S.cur >= 0 && S.cur !== i && S.queue[S.cur]) {
     S.history.push(S.queue[S.cur].id)
@@ -560,6 +563,7 @@ async function playAt(i, remember = true) {
   const prev = S.cur
   S.cur = i
   saveQueue()
+  if (SP.id) return spPlay(t)
   const seq = ++playSeq
   S.dur = (t.duration || 0) / 1000
   markCurrent(prev)
@@ -602,7 +606,8 @@ let shufflePick = null
 function peekNext() {
   const n = S.queue.length
   if (!n) return -1
-  if (S.shuffle && n > 1) {
+  // The wave picks its own order
+  if (S.shuffle && !S.wave && n > 1) {
     const cur = S.queue[S.cur]?.id
     if (!shufflePick || shufflePick.from !== cur || !S.queue[shufflePick.k]) {
       let k
@@ -628,12 +633,14 @@ function next() {
   }
 }
 function skip() {
+  if (SP.id && !SP.own) return spSend('next')
   const t = S.queue[S.cur]
-  if (S.wave && t) api.yandex.waveFeedback('skip', t.id, audio.currentTime || 0)
+  if (S.wave && t) api.yandex.waveFeedback('skip', t.id, playPos())
   next()
 }
 function prev() {
-  if (audio.currentTime > 3) { audio.currentTime = 0; return }
+  if (SP.id && !SP.own) return spSend('prev')
+  if (playPos() > 3) return seekTo(0)
   while (S.history.length) {
     const id = S.history.pop()
     const k = S.queue.findIndex((t) => t.id === id)
@@ -642,6 +649,7 @@ function prev() {
   if (S.queue.length) playAt((S.cur - 1 + S.queue.length) % S.queue.length, false)
 }
 function togglePlay() {
+  if (SP.id) return spToggle()
   if (!S.queue.length) return toast('Выберите музыку слева или найдите трек')
   if (S.cur < 0) return playAt(0, false)
   if (!audio.src) return playAt(S.cur, false)
@@ -651,6 +659,7 @@ function togglePlay() {
   else audio.pause()
 }
 function stop() {
+  if (SP.id) { if (SP.playing) spToggle(); return }
   audio.pause()
   if (audio.src) audio.currentTime = 0
   setState('stop')
@@ -692,7 +701,11 @@ function removeAt(i) {
   if (!t) return
   const curId = S.queue[S.cur]?.id
   S.queue.splice(i, 1)
-  if (t.id === curId) { stop(); S.cur = Math.min(i, S.queue.length - 1); audio.removeAttribute('src') }
+  if (t.id === curId) {
+    if (!SP.id) { stop(); audio.removeAttribute('src') }
+    // On a speaker it plays on, and what followed it comes next
+    S.cur = SP.id ? i - 1 : Math.min(i, S.queue.length - 1)
+  }
   else S.cur = S.queue.findIndex((x) => x.id === curId)
   saveQueue()
   renderQueue()
@@ -740,8 +753,8 @@ async function toggleLike(t) {
   toast(was ? 'Убрано из «Мне нравится»' : 'Добавлено в «Мне нравится»')
 }
 async function dislike() {
-  const t = S.queue[S.cur]
-  if (!t) return
+  const t = curTrack()
+  if (!t || !t.id) return
   const r = await api.yandex.dislikeTrack(t.id)
   if (!r.success) return fail(r.error)
   S.liked.delete(String(t.id))
@@ -804,11 +817,13 @@ function ensureAudio() {
 function applyEq() {
   eqDirty = true
   if (!N) return
-  N.pre.gain.value = S.eqOn ? Math.pow(10, S.eq[0] / 20) : 1
-  N.filters.forEach((f, i) => { f.gain.value = S.eqOn ? S.eq[i + 1] : 0 })
+  // The speaker's sound has no equalizer: its picture shouldn't either
+  const on = S.eqOn && !SP.id
+  N.pre.gain.value = on ? Math.pow(10, S.eq[0] / 20) : 1
+  N.filters.forEach((f, i) => { f.gain.value = on ? S.eq[i + 1] : 0 })
 }
-function applyVol() { if (N) N.vol.gain.value = Math.pow(S.vol / 100, 2) }
-function applyBal() { if (N) N.pan.pan.value = S.bal / 50 }
+function applyVol() { if (N) N.vol.gain.value = SP.id ? 0 : Math.pow(S.vol / 100, 2) }
+function applyBal() { if (N) N.pan.pan.value = SP.id ? 0 : S.bal / 50 }
 
 // Network trouble (VPN reconnects): the backend keeps the download going and
 // resumes it; here we re-attach the player at the same spot a few times
@@ -840,17 +855,20 @@ function watchStall() {
   clearTimeout(stallTimer)
   stallTimer = setTimeout(() => { if (playState === 'load' && audio.getAttribute('src') && !audio.paused) recover() }, 25000)
 }
-audio.addEventListener('playing', () => { recoverTries = 0; clearTimeout(stallTimer); setState('play') })
-audio.addEventListener('pause', () => { clearTimeout(stallTimer); setState(audio.currentTime > 0.5 ? 'pause' : 'stop') })
-audio.addEventListener('waiting', () => { setState('load'); watchStall() })
-audio.addEventListener('stalled', watchStall)
+// While a speaker plays, the state is the speaker's (see speaker.js)
+audio.addEventListener('playing', () => { if (SP.id) return; recoverTries = 0; clearTimeout(stallTimer); setState('play') })
+audio.addEventListener('pause', () => { if (SP.id) return; clearTimeout(stallTimer); setState(audio.currentTime > 0.5 ? 'pause' : 'stop') })
+audio.addEventListener('waiting', () => { if (SP.id) return; setState('load'); watchStall() })
+audio.addEventListener('stalled', () => { if (!SP.id) watchStall() })
 audio.addEventListener('ended', () => {
+  if (SP.id) return
   const t = S.queue[S.cur]
   if (S.repeat) { audio.currentTime = 0; audio.play(); return }
   if (S.wave && t) api.yandex.waveFeedback('trackFinished', t.id, audio.duration || 0)
   next()
 })
 audio.addEventListener('error', () => {
+  if (SP.id) return
   if (audio.error && audio.error.code !== 1 && audio.getAttribute('src')) recover()
 })
 
@@ -874,8 +892,8 @@ function vinylLabel(t) {
   return t.coverUri ? `<img alt="" src="${esc(cover(t.coverUri, 200))}">` : esc(initials(t.artist))
 }
 function renderNowPlaying() {
-  const t = S.queue[S.cur]
-  const title = t ? t.title : 'YandexAmp'
+  const t = curTrack(), source = sourceLabel()
+  const title = t ? t.title : SP.id ? SP.name : 'YandexAmp'
   const el = $('#np-title')
   el.classList.remove('marquee')
   el.innerHTML = `<span>${esc(title)}</span>`
@@ -889,20 +907,20 @@ function renderNowPlaying() {
   })
   const many = artistsOf(t).length > 1
   for (const b of [$('#np-artist'), $('#mv-artist')]) {
-    $('span', b).textContent = t ? t.artist : b.id === 'np-artist' ? 'Выберите музыку слева' : ''
+    $('span', b).textContent = t ? t.artist : b.id !== 'np-artist' ? '' : !SP.id ? 'Выберите музыку слева' : SP.up ? 'Колонка молчит' : 'Подключаемся к колонке…'
     $('.chev', b).classList.toggle('hidden', !many)
     b.setAttribute('aria-haspopup', many ? 'menu' : 'false')
     b.setAttribute('aria-label', many ? `Исполнители: ${t.artist}` : t ? `Об исполнителе: ${t.artist}` : '')
   }
-  $('#np-source').textContent = S.source || ''
-  $('.np-sub .dot').classList.toggle('hidden', !t || !S.source)
+  $('#np-source').textContent = source
+  $('.np-sub .dot').classList.toggle('hidden', !t || !source)
   $('#vinyl-label').innerHTML = vinylLabel(t)
   $('#m-label').innerHTML = vinylLabel(t)
   $('#m-title').textContent = title
   $('#m-artist').textContent = t ? t.artist : ''
   $('#mv-title').textContent = title
-  $('#led-wave').classList.toggle('on', S.wave)
-  $('#led-eq').classList.toggle('on', S.eqOn)
+  $('#led-wave').classList.toggle('on', S.wave && (!SP.id || SP.own))
+  $('#led-eq').classList.toggle('on', S.eqOn && !SP.id)
   document.title = t ? `${t.title} — ${t.artist}` : 'YandexAmp'
   lastSec = -1
   renderLike()
@@ -912,7 +930,7 @@ function renderNowPlaying() {
   fetchLyrics(t)
 }
 function renderLike() {
-  const t = S.queue[S.cur]
+  const t = curTrack()
   const liked = !!t && S.liked.has(String(t.id))
   for (const b of [$('#btn-like'), $('#m-like'), $('#mv-like')]) {
     b.setAttribute('aria-pressed', String(liked))
@@ -937,7 +955,7 @@ let seekEls = [], seekHead = -2
 function buildSeekBars() {
   const box = $('#seek-bars')
   const n = Math.max(24, Math.floor((box.clientWidth || 560) / 7))
-  const t = S.queue[S.cur]
+  const t = curTrack()
   const r = rng(hash(t ? String(t.id) : 'idle'))
   let html = ''
   for (let i = 0; i < n; i++) {
@@ -958,8 +976,7 @@ function paintSeek(frac) {
 }
 let lastSec = -1
 function tickTime() {
-  const cur = audio.currentTime || 0
-  const dur = audio.duration && isFinite(audio.duration) ? audio.duration : S.dur
+  const cur = playPos(), dur = playDur()
   const sec = Math.floor(cur)
   if (sec !== lastSec) {
     lastSec = sec
@@ -987,7 +1004,7 @@ function tickTime() {
 
 // ---------- queue / list rendering ----------
 function rowHtml(t, i, kind) {
-  const cur = kind === 'q' && i === S.cur
+  const cur = kind === 'q' && isCur(t, i)
   const liked = S.liked.has(String(t.id))
   const lead = kind === 'q'
     ? `<span class="row-n">${cur ? '<span class="eqbars"><i></i><i></i><i></i></span>' : i + 1}</span>`
@@ -1007,10 +1024,15 @@ function renderQueue() {
   $('#q-source').textContent = S.source || 'Пусто'
   const min = Math.round(S.queue.reduce((a, t) => a + (t.duration || 0), 0) / 60000)
   $('#q-meta').textContent = S.queue.length ? `${S.queue.length} ${plural(S.queue.length, 'трек', 'трека', 'треков')} · ${min} мин` : ''
-  const el = $('#q-rows')
+  const el = $('#q-rows'), stale = SP.stale && S.queue.length > 0
+  $('#q-kind').textContent = stale ? 'Прошлая очередь' : 'Очередь'
+  $('#q-stale').classList.toggle('hidden', !stale)
+  $('#q-stale').textContent = stale ? 'Неактуальна: на колонке играет музыка, включённая не из плеера, и её список колонка не сообщает. Нажмите на трек, чтобы включить эту очередь.' : ''
+  el.classList.toggle('stale', stale)
   VQ.first = VQ.last = -1
   if (!S.queue.length) {
-    el.innerHTML = '<li class="empty">Очередь пуста. Запустите Мою волну, выберите плейлист слева или найдите трек.</li>'
+    el.innerHTML = SP.stale ? '<li class="empty">Колонка не сообщает, что будет дальше. Выберите плейлист или запустите волну здесь, и появится очередь.</li>'
+      : '<li class="empty">Очередь пуста. Запустите Мою волну, выберите плейлист слева или найдите трек.</li>'
     return
   }
   paintQueueWindow()
@@ -1152,7 +1174,7 @@ function openMenu(t, kind, i, rect) {
 function closeMenu() {
   $('#menu').classList.add('hidden')
   $('#menu')._anchor = null
-  $$('.pick[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'))
+  $$('.pick[aria-expanded="true"], #btn-out').forEach((b) => b.setAttribute('aria-expanded', 'false'))
 }
 
 // ---------- side panel ----------
@@ -1179,11 +1201,11 @@ function setTab(tab, autoload = true) {
 let LY = { id: null, lines: null, text: '', state: 'none' }
 let lyricIdx = -2
 async function fetchLyrics(t) {
-  if ((t ? t.id : null) === LY.id) return
-  LY = { id: t ? t.id : null, lines: null, text: '', state: t ? 'load' : 'none' }
+  if (LY.state !== 'error' && (t ? t.id && t.id === LY.id : LY.id === null)) return
+  LY = { id: t ? t.id : null, lines: null, text: '', state: t && t.id ? 'load' : 'none' }
   lyricIdx = -2
   renderLyrics()
-  if (!t) return
+  if (!t || !t.id) return
   const r = await api.yandex.getLyrics(t.id)
   if (LY.id !== t.id) return
   if (!r.success) {
@@ -1198,7 +1220,7 @@ async function fetchLyrics(t) {
   renderLyrics()
 }
 function renderLyrics() {
-  const t = S.queue[S.cur]
+  const t = curTrack()
   const body = $('#ly-body')
   $('#ly-title').textContent = t ? t.title : '—'
   body.classList.toggle('synced', !!LY.lines)
@@ -1222,7 +1244,7 @@ function parseLrc(s) {
 // Where we are in the synced lyrics: line index and how far into it (0…1)
 function lyricNow() {
   if (!LY.lines) return null
-  return lyricAt(LY.lines, audio.currentTime || 0)
+  return lyricAt(LY.lines, playPos())
 }
 function paintLyrics(K) {
   if (!K || S.tab !== 'lyrics') return
@@ -1334,7 +1356,7 @@ function paintStage(st, K) {
 async function openArtist(t) {
   if (S.mini) await setMini(false)
   ensurePanel()
-  t = t || S.queue[S.cur]
+  t = t || curTrack()
   const body = $('#ar-body')
   setTab('artist', false)
   if (!t) { body.innerHTML = '<p class="empty">Включите трек — здесь появится исполнитель</p>'; return }
@@ -1370,7 +1392,8 @@ async function runSearch(q) {
 
 // ---------- transport, volume, balance ----------
 function renderTransport() {
-  $('#btn-shuffle').setAttribute('aria-pressed', String(S.shuffle))
+  $('#btn-shuffle').setAttribute('aria-pressed', String(S.shuffle && !S.wave))
+  $('#btn-shuffle').disabled = S.wave
   $('#btn-repeat').setAttribute('aria-pressed', String(S.repeat))
   $('#btn-pin').setAttribute('aria-pressed', String(S.pin))
 }
@@ -1384,15 +1407,17 @@ function buildKnob(wrap, size) {
   $('.knob-dots', wrap).innerHTML = html
 }
 function renderVol() {
-  $('#vol-val').textContent = S.vol
+  const vol = curVol()
+  $('#vol-val').textContent = vol
   for (const w of $$('.knob-wrap')) {
-    $('input', w).value = S.vol
-    $('.knob-rot', w).style.transform = `rotate(${-135 + (S.vol / 100) * 270}deg)`
+    $('input', w).value = vol
+    $('.knob-rot', w).style.transform = `rotate(${-135 + (vol / 100) * 270}deg)`
     const dots = $$('.knob-dots i', w)
-    dots.forEach((d, i) => d.classList.toggle('on', i / (dots.length - 1) <= S.vol / 100 + 0.001))
+    dots.forEach((d, i) => d.classList.toggle('on', i / (dots.length - 1) <= vol / 100 + 0.001))
   }
 }
 function setVol(v) {
+  if (SP.id) return spSetVol(v)
   S.vol = Math.max(0, Math.min(100, Math.round(v)))
   store.set('vol', S.vol)
   applyVol()
@@ -1436,7 +1461,7 @@ function paintFaders() {
   tg.setAttribute('aria-pressed', String(S.eqOn))
   tg.setAttribute('aria-label', S.eqOn ? 'Эквалайзер включён' : 'Эквалайзер выключен')
   $('span', tg).textContent = S.eqOn ? 'ON' : 'OFF'
-  $('#led-eq').classList.toggle('on', S.eqOn)
+  $('#led-eq').classList.toggle('on', S.eqOn && !SP.id)
 }
 function setBand(i, v) {
   S.eq[i] = v
@@ -1771,19 +1796,18 @@ const OV_STYLES = [
 const ovStyle = () => OV_STYLES.find((s) => s.id === S.cfg.ovStyle) || OV_STYLES[0]
 const ovViz = () => (VIZ[S.cfg.ovViz] ? S.cfg.ovViz : S.viz)
 function feedState(style, viz, lyrics) {
-  const t = S.queue[S.cur], css = document.documentElement.style, vars = {}
+  const t = curTrack(), css = document.documentElement.style, vars = {}
   for (const k of ['--trace', '--v2', '--led']) { const v = css.getPropertyValue(k); if (v) vars[k] = v }
   return {
     title: t ? t.title : '', artist: t ? t.artist : '', cover: t ? cover(t.coverUri, 200) : '',
-    label: t ? initials(t.artist) : '', source: S.source || '', play: playState,
-    eq: S.eqOn, wave: !!S.wave, style, viz, finish: S.finish, vars,
+    label: t ? initials(t.artist) : '', source: sourceLabel(), play: playState,
+    eq: S.eqOn && !SP.id, wave: !!S.wave && (!SP.id || SP.own), style, viz, finish: S.finish, vars,
     // The page follows the lyrics by its own clock, so late frames don't delay them
     lines: lyrics && t && LY.id === t.id && LY.lines ? LY.lines : null,
   }
 }
 function feedFrame(viz) {
-  const dur = audio.duration && isFinite(audio.duration) ? audio.duration : S.dur
-  const frame = { t: audio.currentTime || 0, d: dur || 0, at: Date.now(), run: playState === 'play' && !audio.paused }
+  const frame = { t: playPos(), d: playDur() || 0, at: Date.now(), run: isRunning() }
   if (N) {
     if (!FEED.an) {
       // Its own analyser: reading the display's one twice as often would change its smoothing
@@ -1817,7 +1841,7 @@ const STRIP_SIZES = [{ id: 's', label: 'Маленькая', w: 380 }, { id: 'm'
 const stripStyle = () => STRIP_STYLES.find((s) => s.id === S.cfg.stripStyle) || STRIP_STYLES[0]
 const stripSize = () => STRIP_SIZES.find((s) => s.id === S.cfg.stripSize) || STRIP_SIZES[1]
 const stripViz = () => (VIZ[S.cfg.stripViz] ? S.cfg.stripViz : S.viz)
-const wantStrip = () => S.cfg.strip && !STRIP.focused && !S.mini && !!S.queue[S.cur] && !$('#player').classList.contains('hidden')
+const wantStrip = () => S.cfg.strip && !STRIP.focused && !S.mini && !!curTrack() && !$('#player').classList.contains('hidden')
 
 async function syncStrip() {
   if (!api.strip) return
@@ -1884,7 +1908,7 @@ function initMediaKeys() {
     ms.setActionHandler('pause', togglePlay)
     ms.setActionHandler('previoustrack', prev)
     ms.setActionHandler('nexttrack', skip)
-    try { ms.setActionHandler('seekto', (e) => { audio.currentTime = e.seekTime }) } catch {}
+    try { ms.setActionHandler('seekto', (e) => seekTo(e.seekTime)) } catch {}
   }
   api.media.onCmd((cmd) => {
     if (cmd === 'playpause') togglePlay()
@@ -2049,12 +2073,16 @@ function bind() {
 
   // display & transport
   for (const b of [$('#np-artist'), $('#mv-artist')]) b.addEventListener('click', (e) => artistClick(e.currentTarget))
-  for (const b of [$('#btn-like'), $('#m-like'), $('#mv-like')]) b.addEventListener('click', () => { const t = S.queue[S.cur]; if (t) toggleLike(t) })
+  for (const b of [$('#btn-like'), $('#m-like'), $('#mv-like')]) b.addEventListener('click', () => { const t = curTrack(); if (t && t.id) toggleLike(t) })
   $('#btn-dislike').addEventListener('click', dislike)
   $('#led-clip').addEventListener('click', () => { ensurePanel(); setTab('stage') })
   $('#viz-hit').addEventListener('click', () => setViz(S.viz + 1))
   $('#viz-pick').addEventListener('click', () => (galleryOpen ? closeGallery() : openGallery()))
   $('#gal-grid').addEventListener('click', (e) => { const b = e.target.closest('[data-viz]'); if (b) { setViz(+b.dataset.viz); closeGallery() } })
+  if (api.station) {
+    api.station.onState(onStation)
+    $('#btn-out').addEventListener('click', (e) => pickSpeaker(e.currentTarget))
+  } else $('#btn-out').remove()
   $('#btn-play').addEventListener('click', togglePlay)
   $('#btn-prev').addEventListener('click', prev)
   $('#btn-next').addEventListener('click', skip)
@@ -2062,11 +2090,11 @@ function bind() {
   $('#btn-shuffle').addEventListener('click', () => { S.shuffle = !S.shuffle; store.set('shuffle', S.shuffle); renderTransport() })
   $('#btn-repeat').addEventListener('click', () => { S.repeat = !S.repeat; store.set('repeat', S.repeat); renderTransport() })
   for (const seek of [$('#seek'), $('#mv-seek')]) {
-    seek.addEventListener('input', (e) => { if (audio.src && isFinite(audio.duration)) audio.currentTime = parseFloat(e.target.value) })
+    seek.addEventListener('input', (e) => seekTo(parseFloat(e.target.value)))
   }
   for (const w of $$('.knob-wrap')) {
     $('input', w).addEventListener('input', (e) => setVol(+e.target.value))
-    w.addEventListener('wheel', (e) => { e.preventDefault(); setVol(S.vol + (e.deltaY < 0 ? 2 : -2)) }, { passive: false })
+    w.addEventListener('wheel', (e) => { e.preventDefault(); setVol(curVol() + (e.deltaY < 0 ? 2 : -2)) }, { passive: false })
   }
   $('#bal').addEventListener('input', (e) => {
     S.bal = Math.abs(+e.target.value) < 3 ? 0 : +e.target.value

@@ -42,6 +42,7 @@
   <symbol id="i-out" viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10"/></symbol>
   <symbol id="i-next-up" viewBox="0 0 24 24"><path d="M4 7h10M4 12h10M4 17h6M16 14l4 3-4 3z"/></symbol>
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="3"/><circle cx="12" cy="14" r="3"/><path d="M12 7.2v.1"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.4 7.4 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.4 7.4 0 0 0 2.6-1.5l2.4 1 2-3.4z"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
@@ -99,6 +100,7 @@
     </form>
     <div class="grow"></div>
     <button class="tbtn hidden" id="btn-update" aria-label="Доступна новая версия">NEW</button>
+    <button class="tbtn" id="btn-out" aria-label="Где играть: компьютер или колонка" title="Где играть: компьютер или колонка" aria-haspopup="menu" aria-expanded="false" aria-pressed="false"><svg class="ic"><use href="#i-speaker"/></svg></button>
     <button class="tbtn" id="btn-settings" aria-label="Настройки" title="Настройки" aria-haspopup="dialog"><svg class="ic"><use href="#i-gear"/></svg></button>
     <span class="vsep"></span>
     <button class="tbtn" id="btn-pin" aria-label="Поверх всех окон" aria-pressed="false" title="Поверх всех окон"><svg class="ic"><use href="#i-pin"/></svg></button>
@@ -216,7 +218,8 @@
         <button role="tab" data-tab="search" class="hidden" id="tab-search">Поиск</button>
       </div>
       <div class="view" id="view-queue">
-        <div class="view-head"><div><span class="eyebrow">Очередь</span><span class="view-title" id="q-source">Пусто</span></div><span class="muted" id="q-meta"></span></div>
+        <div class="view-head"><div><span class="eyebrow" id="q-kind">Очередь</span><span class="view-title" id="q-source">Пусто</span></div><span class="muted" id="q-meta"></span></div>
+        <p class="q-stale hidden" id="q-stale" role="status"></p>
         <ol class="rows scroll" id="q-rows"></ol>
       </div>
       <div class="view hidden" id="view-lyrics">
@@ -393,6 +396,7 @@
 
 <script src="tauri-bridge.js"></script>
 <script src="viz.js"></script>
+<script src="speaker.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
