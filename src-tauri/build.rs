@@ -34,6 +34,7 @@ const COMMANDS: &[&str] = &[
     "get_album_tracks",
     "check_update",
     "open_releases",
+    "open_net_settings",
     "overlay_start",
     "overlay_stop",
     "overlay_push",

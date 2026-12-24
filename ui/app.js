@@ -113,9 +113,10 @@ const audio = $('#audio')
 
 // ---------- toast & errors ----------
 let toastTimer = null
-function toast(msg, ms = 2600) {
+function toast(msg, ms = 2600, action = null) {
   const el = $('#toast')
-  el.innerHTML = `<div>${esc(msg)}</div>`
+  el.innerHTML = `<div>${esc(msg)}${action ? `<button>${esc(action.label)}</button>` : ''}</div>`
+  if (action) $('button', el).onclick = () => { el.innerHTML = ''; action.run() }
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => { el.innerHTML = '' }, ms)
 }

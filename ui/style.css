@@ -394,7 +394,8 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 .menu button.off { color: var(--ink2); }
 .menu button.off small { margin-left: auto; font-size: 11px; }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; pointer-events: none; }
-.toast div { padding: 10px 16px; border-radius: 11px; background: var(--ink); color: var(--body); font-size: 13px; font-weight: 500; white-space: nowrap; box-shadow: 0 12px 28px rgba(0,0,0,.28); animation: toast .22s ease-out; }
+.toast div { padding: 10px 16px; border-radius: 11px; background: var(--ink); color: var(--body); font-size: 13px; font-weight: 500; width: max-content; max-width: min(720px, 90vw); line-height: 1.4; box-shadow: 0 12px 28px rgba(0,0,0,.28); animation: toast .22s ease-out; }
+.toast button { display: block; margin-top: 8px; padding: 6px 12px; border-radius: 8px; background: var(--body); color: var(--ink); font-size: 13px; font-weight: 600; pointer-events: auto; }
 @keyframes toast { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* mini */

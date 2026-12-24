@@ -39,6 +39,15 @@ pub fn own_ips(known: &[IpAddr]) -> Vec<IpAddr> {
     from
 }
 
+/// One question to the home network, the answers don't matter: macOS asks the
+/// user about local network access the first time an app does this.
+pub fn knock() {
+    for ip in own_ips(&[]) {
+        let Ok(s) = UdpSocket::bind((ip, 0)) else { continue };
+        let _ = s.send_to(&question(SERVICE, &[PTR]), GROUP);
+    }
+}
+
 pub async fn find(from: &[IpAddr]) -> Vec<Near> {
     let mut out: Vec<Near> = Vec::new();
     for n in futures::future::join_all(from.iter().copied().map(ask)).await.into_iter().flatten() {

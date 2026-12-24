@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-net-settings"
+description = "Enables the open_net_settings command without any pre-configured scope."
+commands.allow = ["open_net_settings"]
+
+[[permission]]
+identifier = "deny-open-net-settings"
+description = "Denies the open_net_settings command without any pre-configured scope."
+commands.deny = ["open_net_settings"]

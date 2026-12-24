@@ -332,6 +332,15 @@ fn open_releases(app: AppHandle, url: String) -> R<()> {
     app.opener().open_url(target, None::<&str>).map_err(err)
 }
 
+/// System settings where the user lets the player into the home network.
+#[tauri::command]
+fn open_net_settings(app: AppHandle) -> R<()> {
+    if !station::MAC {
+        return Ok(());
+    }
+    app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork", None::<&str>).map_err(err)
+}
+
 // ---------- stream widget ----------
 
 #[tauri::command]
@@ -561,6 +570,7 @@ pub fn run() {
             get_album_tracks,
             check_update,
             open_releases,
+            open_net_settings,
             overlay_start,
             overlay_stop,
             overlay_push,
@@ -593,6 +603,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let Some(w) = app.get_webview_window("main") {
                 let _ = mac_window::round_corners(&w); // cosmetic: never worth failing the start
+            }
+            // So that macOS asks about the home network now, not in the middle of
+            // connecting to a speaker
+            if station::MAC {
+                std::thread::spawn(mdns::knock);
             }
             if stream::wants_local() {
                 let state = app.state::<AppState>();

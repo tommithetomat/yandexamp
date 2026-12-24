@@ -39,6 +39,7 @@
     "allow-get-album-tracks",
     "allow-check-update",
     "allow-open-releases",
+    "allow-open-net-settings",
     "allow-overlay-start",
     "allow-overlay-stop",
     "allow-overlay-push",

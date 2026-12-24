@@ -28,6 +28,7 @@
     },
     app: {
       checkUpdate: () => invoke('check_update').catch(() => ({ newer: false })),
+      openNetSettings: () => ok('open_net_settings'),
       openReleases: (url) => invoke('open_releases', { url: String(url || '') }),
     },
     overlay: {

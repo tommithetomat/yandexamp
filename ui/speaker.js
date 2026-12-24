@@ -58,9 +58,14 @@ function spSetPlaying(on) {
 }
 
 // ---------- messages ----------
+// `access`: macOS keeps the player out of the home network
+function spWhy(why, access) {
+  if (!access) return toast(why, 6000)
+  toast(why, 20000, { label: 'Открыть настройки', run: () => api.app.openNetSettings() })
+}
 function onStation(m) {
   if (!SP.id) return
-  if (m.kind === 'closed') { spLeave(); return toast(m.error) }
+  if (m.kind === 'closed') { spLeave(); return spWhy(m.error, m.access) }
   if (m.kind === 'lost') {
     SP.up = false
     spSetPlaying(false)
@@ -315,7 +320,7 @@ async function pickSpeaker(btn) {
     SP.id || 'pc', (id) => {
       if (id === 'pc') return spLeave()
       const s = list.find((x) => x.id === id)
-      if (s && s.why) toast(s.why, 6000)
+      if (s && s.why) spWhy(s.why, s.access)
       else spUse(s)
     })
 }

@@ -489,6 +489,12 @@
           "markdownDescription": "Enables the logout command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_net_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-net-settings",
+          "markdownDescription": "Enables the open_net_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_releases command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-releases",
@@ -787,6 +793,12 @@
           "type": "string",
           "const": "deny-logout",
           "markdownDescription": "Denies the logout command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_net_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-net-settings",
+          "markdownDescription": "Denies the open_net_settings command without any pre-configured scope."
         },
         {
           "description": "Denies the open_releases command without any pre-configured scope.",

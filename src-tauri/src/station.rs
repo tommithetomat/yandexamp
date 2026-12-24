@@ -59,8 +59,25 @@ const NOT_OURS: &str = "Есть в домашней сети, но не при�
 /// The port speakers listen on unless Yandex names another one.
 const PORT: u16 = 1961;
 
+pub const MAC: bool = cfg!(target_os = "macos");
+const MAC_ACCESS: &str = "Системные настройки → Конфиденциальность и безопасность → Локальная сеть: \
+    включите YandexAmp (если уже включён, выключите и включите снова), затем перезапустите плеер";
+
+/// The way out is in the system settings, so the UI offers to open them.
+fn asks_access(why: &str) -> bool {
+    why.ends_with(MAC_ACCESS)
+}
+
+/// macOS answers "no route to host" (65) for an app it keeps out of the home network.
+fn unreachable_because(e: &str, mac: bool) -> String {
+    match mac && e.contains("os error 65") {
+        true => format!("Похоже, macOS не пускает плеер в домашнюю сеть. {MAC_ACCESS}"),
+        false => format!("Колонка недоступна: {e}. Она должна быть в одной сети с компьютером"),
+    }
+}
+
 /// Connections tried at once. A Mac app may only have 256 files open.
-const AT_ONCE: usize = if cfg!(target_os = "macos") { 128 } else { 256 };
+const AT_ONCE: usize = if MAC { 128 } else { 256 };
 
 /// The list also has phones with Yandex apps.
 fn is_speaker(d: &Value) -> bool {
@@ -143,7 +160,7 @@ async fn look(ym: &Yandex) -> R<(Vec<Speaker>, Vec<Absent>)> {
         search(&mut lost, &own).await;
         for s in lost {
             if s.addrs.is_empty() {
-                absent.push(Absent { id: s.id, name: s.name, why: not_found(&own) });
+                absent.push(Absent { id: s.id, name: s.name, why: not_found(&own, MAC) });
             } else {
                 found.push(s);
             }
@@ -154,12 +171,15 @@ async fn look(ym: &Yandex) -> R<(Vec<Speaker>, Vec<Absent>)> {
 
 /// Names the network searched, so it can be compared with the speaker's own
 /// address in Yandex's app.
-fn not_found(own: &[Ipv4Addr]) -> String {
+fn not_found(own: &[Ipv4Addr], mac: bool) -> String {
     let mut nets: Vec<String> = own.iter().map(|ip| { let o = ip.octets(); format!("{}.{}.{}.x", o[0], o[1], o[2]) }).collect();
     nets.dedup();
     match nets.is_empty() {
         true => "Не найдена: компьютер не подключён к домашней сети".into(),
-        false => format!("Не отвечает в сети компьютера ({}). Возможно, колонка в другой или гостевой сети Wi-Fi", nets.join(", ")),
+        false => {
+            let why = format!("Не отвечает в сети компьютера ({}). Возможно, колонка в другой или гостевой сети Wi-Fi", nets.join(", "));
+            if mac { format!("{why} либо macOS не пускает плеер в сеть. {MAC_ACCESS}") } else { why }
+        }
     }
 }
 
@@ -405,7 +425,7 @@ impl Station {
     pub async fn list(&self, ym: &Yandex) -> R<Value> {
         let (found, absent) = look(ym).await?;
         let out = found.iter().map(|s| json!({ "id": s.id, "name": s.name }))
-            .chain(absent.iter().map(|a| json!({ "id": a.id, "name": a.name, "why": a.why })))
+            .chain(absent.iter().map(|a| json!({ "id": a.id, "name": a.name, "why": a.why, "access": asks_access(&a.why) })))
             .collect();
         *self.speakers.lock().unwrap() = found;
         Ok(Value::Array(out))
@@ -424,13 +444,13 @@ impl Station {
                 let got = async {
                     let v = ym.glagol(&path).await?;
                     let token = v["token"].as_str().map(String::from).ok_or("Яндекс не дал доступ к колонке")?;
-                    let ws = connect(&sp).await.map_err(|e| format!("Колонка недоступна: {e}. Она должна быть в одной сети с компьютером"))?;
+                    let ws = connect(&sp).await.map_err(|e| unreachable_because(&e, MAC))?;
                     talk(ws, &token, &mut rx, &mut fails, &emit).await
                 };
                 let Err(why) = got.await else { return };
                 fails += 1;
                 if fails >= MAX_FAILS {
-                    return emit(json!({ "kind": "closed", "error": why }));
+                    return emit(json!({ "kind": "closed", "access": asks_access(&why), "error": why }));
                 }
                 emit(json!({ "kind": "lost" }));
                 tokio::time::sleep(Duration::from_secs(fails as u64)).await;
@@ -503,7 +523,11 @@ mod tests {
         let all = neighbours(&own);
         assert_eq!(all.len(), 254 * 2 - 3);
         assert!(all.iter().all(at_home) && !all.contains(&own[0].into()));
-        assert!(not_found(&own).contains("(192.168.1.x, 10.0.0.x)"));
+        assert!(not_found(&own, false).contains("(192.168.1.x, 10.0.0.x)"));
+        assert!(!not_found(&own, false).contains("macOS") && not_found(&own, true).contains(MAC_ACCESS));
+        assert!(asks_access(&not_found(&own, true)) && !asks_access(&not_found(&own, false)));
+        let e = "No route to host (os error 65)";
+        assert!(asks_access(&unreachable_because(e, true)) && unreachable_because(e, false).contains(e));
     }
 
     #[test]
