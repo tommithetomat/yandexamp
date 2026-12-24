@@ -61,7 +61,7 @@ function spSetPlaying(on) {
 // `access`: macOS keeps the player out of the home network
 function spWhy(why, access) {
   if (!access) return toast(why, 6000)
-  toast(why, 20000, { label: 'Открыть настройки', run: () => api.app.openNetSettings() })
+  toast(why, 20000, { label: 'Открыть настройки', run: () => { holdStrip(); api.app.openNetSettings() } })
 }
 function onStation(m) {
   if (!SP.id) return

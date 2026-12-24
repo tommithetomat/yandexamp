@@ -1836,13 +1836,13 @@ async function pushOverlay() {
 
 // ---------- floating strip ----------
 // A small window over all others while the full player isn't the active one
-const STRIP = { focused: true, shown: '', busy: false, again: false, last: null, n: 0 }
+const STRIP = { hold: false, focused: true, shown: '', busy: false, again: false, last: null, n: 0 }
 const STRIP_STYLES = OV_STYLES.filter((s) => s.id !== 'display')
 const STRIP_SIZES = [{ id: 's', label: 'Маленькая', w: 380 }, { id: 'm', label: 'Средняя', w: 480 }, { id: 'l', label: 'Большая', w: 640 }]
 const stripStyle = () => STRIP_STYLES.find((s) => s.id === S.cfg.stripStyle) || STRIP_STYLES[0]
 const stripSize = () => STRIP_SIZES.find((s) => s.id === S.cfg.stripSize) || STRIP_SIZES[1]
 const stripViz = () => (VIZ[S.cfg.stripViz] ? S.cfg.stripViz : S.viz)
-const wantStrip = () => S.cfg.strip && !STRIP.focused && !S.mini && !!curTrack() && !$('#player').classList.contains('hidden')
+const wantStrip = () => S.cfg.strip && !STRIP.hold && !STRIP.focused && !S.mini && !!curTrack() && !$('#player').classList.contains('hidden')
 
 async function syncStrip() {
   if (!api.strip) return
@@ -1873,6 +1873,11 @@ function pushStrip() {
     api.strip.send('state', state)
   }
   return api.strip.send('frame', feedFrame(stripViz()))
+}
+// Not over the system settings the player has just opened
+function holdStrip() {
+  STRIP.hold = true
+  setTimeout(() => { STRIP.hold = false; syncStrip() }, 15000)
 }
 function initStrip() {
   if (!api.strip) return

@@ -31,8 +31,10 @@ pub struct Near {
 /// `known`: addresses of the account's speakers. They show which network to ask
 /// in when there are several (VPN, virtual machines).
 pub fn own_ips(known: &[IpAddr]) -> Vec<IpAddr> {
-    // The router's usual addresses too: a VPN may take over the default route
-    let usual = [[192, 168, 0, 1], [192, 168, 1, 1], [192, 168, 31, 1]].map(IpAddr::from);
+    // The router's usual addresses too: a VPN may take over the default route.
+    // And one on the internet: macOS refuses the others until the user lets the
+    // player into the home network. Nothing is sent to any of them.
+    let usual = [[192, 168, 0, 1], [192, 168, 1, 1], [192, 168, 31, 1], [1, 1, 1, 1]].map(IpAddr::from);
     let mut from: Vec<IpAddr> = known.iter().copied().chain([IpAddr::V4(GROUP.0)]).chain(usual).filter_map(local_ip).collect();
     from.sort();
     from.dedup();
@@ -40,11 +42,15 @@ pub fn own_ips(known: &[IpAddr]) -> Vec<IpAddr> {
 }
 
 /// One question to the home network, the answers don't matter: macOS asks the
-/// user about local network access the first time an app does this.
+/// user about local network access the first time an app does this. Repeated,
+/// as the system may miss it while the app is still starting.
 pub fn knock() {
-    for ip in own_ips(&[]) {
-        let Ok(s) = UdpSocket::bind((ip, 0)) else { continue };
-        let _ = s.send_to(&question(SERVICE, &[PTR]), GROUP);
+    for wait in [1, 3, 6] {
+        std::thread::sleep(Duration::from_secs(wait));
+        for ip in own_ips(&[]) {
+            let Ok(s) = UdpSocket::bind((ip, 0)) else { continue };
+            let _ = s.send_to(&question(SERVICE, &[PTR]), GROUP);
+        }
     }
 }
 

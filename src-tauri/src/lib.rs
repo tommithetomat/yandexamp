@@ -338,7 +338,20 @@ fn open_net_settings(app: AppHandle) -> R<()> {
     if !station::MAC {
         return Ok(());
     }
-    app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork", None::<&str>).map_err(err)
+    // This spelling opens the very list; the documented-looking Privacy_LocalNetwork only its parent page
+    app.opener()
+        .open_url("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?privacy-localnetwork", None::<&str>)
+        .map_err(err)?;
+    // The player may come back to the front while the settings are starting
+    std::thread::spawn(move || {
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            if app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false)) {
+                let _ = std::process::Command::new("/usr/bin/open").args(["-b", "com.apple.systempreferences"]).status();
+            }
+        }
+    });
+    Ok(())
 }
 
 // ---------- stream widget ----------
