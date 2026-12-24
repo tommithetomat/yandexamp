@@ -106,6 +106,16 @@ jobs:
           app=src-tauri/target/universal-apple-darwin/release/bundle/macos/YandexAmp.app
           codesign --verify --deep --strict "$app"
           codesign -d -r- "$app"
+          # Tauri signs the disk image too, and macOS refuses to open an image
+          # whose signature isn't Apple's. A converted copy has no signature.
+          for dmg in src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg; do
+            if codesign -d "$dmg" 2> /dev/null; then
+              hdiutil convert "$dmg" -format UDZO -o "$RUNNER_TEMP/plain.dmg"
+              mv "$RUNNER_TEMP/plain.dmg" "$dmg"
+            fi
+            if codesign -d "$dmg" 2> /dev/null; then echo "::error::The disk image is still signed"; exit 1; fi
+            hdiutil verify "$dmg"
+          done
 
       - name: Collect installers
         shell: bash
