@@ -4,6 +4,12 @@ name: Build & Release
 # the tag's annotation becomes the release notes. A manual run (Actions →
 # Build & Release → Run workflow) builds the same installers as workflow
 # artifacts only, without releasing anything.
+#
+# Repository secrets:
+#   UPDATE_KEY     signs updates; the player installs only what this key signed
+#   MAC_CERT       our own certificate (.p12 in base64). It isn't Apple's, it
+#                  only keeps the app's identity the same from build to build
+#   KEYS_PASSWORD  the password of both
 on:
   push:
     tags: ['v*']
@@ -21,7 +27,7 @@ jobs:
           - os: windows-latest
             args: --bundles nsis
           - os: macos-latest
-            args: --bundles dmg --target universal-apple-darwin
+            args: --bundles app,dmg --target universal-apple-darwin
             targets: aarch64-apple-darwin,x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     env:
@@ -55,7 +61,51 @@ jobs:
 
       - run: npm ci
 
-      - run: npx tauri build ${{ matrix.args }}
+      - name: Mac signing certificate
+        if: runner.os == 'macOS'
+        env:
+          MAC_CERT: ${{ secrets.MAC_CERT }}
+          KEYS_PASSWORD: ${{ secrets.KEYS_PASSWORD }}
+        run: |
+          [ -n "$MAC_CERT" ] || { echo "No certificate: ad-hoc signature"; exit 0; }
+          chain="$RUNNER_TEMP/sign.keychain-db" pass=$(uuidgen)
+          security create-keychain -p "$pass" "$chain"
+          security set-keychain-settings -lut 21600 "$chain"
+          security unlock-keychain -p "$pass" "$chain"
+          printf %s "$MAC_CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$chain" -P "$KEYS_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$chain" > /dev/null
+          security list-keychains -d user -s "$chain" login.keychain-db
+          # codesign takes only certificates this machine trusts
+          security find-certificate -c YandexAmp -p "$chain" > "$RUNNER_TEMP/cert.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$RUNNER_TEMP/cert.pem"
+          security find-identity -v -p codesigning | grep YandexAmp
+          echo "MAC_IDENTITY=YandexAmp" >> "$GITHUB_ENV"
+
+      - name: Build
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.KEYS_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            # Without it nobody could update to this release from the player
+            case "$GITHUB_REF" in refs/tags/v*) echo "::error::No UPDATE_KEY secret"; exit 1;; esac
+            unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+            updates=false
+          else
+            updates=true
+          fi
+          echo "{\"bundle\":{\"createUpdaterArtifacts\":$updates,\"macOS\":{\"signingIdentity\":\"${MAC_IDENTITY:--}\"}}}" > "$RUNNER_TEMP/build.json"
+          npx tauri build ${{ matrix.args }} --config "$RUNNER_TEMP/build.json"
+
+      - name: Mac signature
+        if: runner.os == 'macOS'
+        run: |
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/YandexAmp.app
+          codesign --verify --deep --strict "$app"
+          codesign -d -r- "$app"
 
       - name: Collect installers
         shell: bash
@@ -63,10 +113,17 @@ jobs:
           ver=$(node -p "require('./src-tauri/tauri.conf.json').version")
           mkdir -p out
           for f in src-tauri/target/release/bundle/nsis/*.exe; do
-            [ -e "$f" ] && cp "$f" "out/YandexAmp-$ver-Windows-Setup.exe"
+            [ -e "$f" ] || continue
+            cp "$f" "out/YandexAmp-$ver-Windows-Setup.exe"
+            [ -e "$f.sig" ] && cp "$f.sig" "out/YandexAmp-$ver-Windows-Setup.exe.sig"
           done
           for f in src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg; do
             [ -e "$f" ] && cp "$f" "out/YandexAmp-$ver-macOS-universal.dmg"
+          done
+          for f in src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz; do
+            [ -e "$f" ] || continue
+            cp "$f" "out/YandexAmp-$ver-macOS-update.tar.gz"
+            cp "$f.sig" "out/YandexAmp-$ver-macOS-update.tar.gz.sig"
           done
           ls -la out
 
@@ -94,6 +151,12 @@ jobs:
         with:
           merge-multiple: true
           path: installers
+
+      - name: What the player reads to update itself
+        run: |
+          node .github/latest.mjs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" installers notes.md
+          rm installers/*.sig
+          cat installers/latest.json
 
       - uses: softprops/action-gh-release@v2
         with:

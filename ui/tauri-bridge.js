@@ -28,6 +28,8 @@
     },
     app: {
       checkUpdate: () => invoke('check_update').catch(() => ({ newer: false })),
+      installUpdate: () => ok('install_update'),
+      onUpdate: (cb) => { listen('update', (e) => cb(e.payload)) },
       openNetSettings: () => ok('open_net_settings'),
       openReleases: (url) => invoke('open_releases', { url: String(url || '') }),
     },

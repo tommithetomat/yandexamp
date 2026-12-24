@@ -40,6 +40,7 @@
     "allow-check-update",
     "allow-open-releases",
     "allow-open-net-settings",
+    "allow-install-update",
     "allow-overlay-start",
     "allow-overlay-stop",
     "allow-overlay-push",

@@ -35,6 +35,7 @@ const COMMANDS: &[&str] = &[
     "check_update",
     "open_releases",
     "open_net_settings",
+    "install_update",
     "overlay_start",
     "overlay_stop",
     "overlay_push",

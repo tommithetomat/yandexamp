@@ -332,6 +332,38 @@ fn open_releases(app: AppHandle, url: String) -> R<()> {
     app.opener().open_url(target, None::<&str>).map_err(err)
 }
 
+/// Downloads the new version, checks its signature, installs it and starts it.
+/// `update` events tell the progress in percent.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> R<()> {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering::SeqCst;
+    if BUSY.swap(true, SeqCst) {
+        return Ok(());
+    }
+    let done = fetch_update(&app).await;
+    BUSY.store(false, SeqCst);
+    done?;
+    // On Windows the installer closes the player and starts the new one itself
+    app.restart()
+}
+
+async fn fetch_update(app: &AppHandle) -> R<()> {
+    use tauri_plugin_updater::UpdaterExt;
+    let new = app.updater().map_err(err)?.check().await.map_err(err)?.ok_or("Обновление ещё не готово")?;
+    let (mut got, mut told) = (0u64, None);
+    let progress = |n: usize, all: Option<u64>| {
+        got += n as u64;
+        let pct = all.filter(|a| *a > 0).map(|a| (got * 100 / a).min(100));
+        if pct.is_some() && pct != told {
+            told = pct;
+            let _ = app.emit_to("main", "update", pct);
+        }
+    };
+    let file = new.download(progress, || {}).await.map_err(err)?;
+    new.install(file).map_err(err)
+}
+
 /// System settings where the user lets the player into the home network.
 #[tauri::command]
 fn open_net_settings(app: AppHandle) -> R<()> {
@@ -545,6 +577,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState { ym: Arc::new(Yandex::new()), cache: Default::default(), login: Default::default(), overlay: Default::default(), station: Default::default() })
         .register_asynchronous_uri_scheme_protocol("yamp", |ctx, req, responder| {
             stream::handle(ctx.app_handle(), req, responder)
@@ -584,6 +617,7 @@ pub fn run() {
             check_update,
             open_releases,
             open_net_settings,
+            install_update,
             overlay_start,
             overlay_stop,
             overlay_push,

@@ -25,6 +25,12 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://avatars.yandex.net https://*.yandex.net; media-src 'self' http://yamp.localhost yamp: http://127.0.0.1:* https://*.strm.yandex.ru https://*.strm.yandex.net; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE3QjE5QjlBOTJCRkM1QzUKUldURnhiK1NtcHV4cDNPbnRmdFV4bEFlcUwzbDdtaDFrcDJ3USttV0hWNVgyeXYwSlRtbFJmMEgK",
+      "endpoints": ["https://github.com/tommithetomat/yandexamp/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

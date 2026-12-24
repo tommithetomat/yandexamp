@@ -1924,8 +1924,26 @@ function initMediaKeys() {
 }
 // New release on GitHub: NEW in the titlebar, a toast once, and the
 // "About" block in settings. Checked at start and every 6 hours.
-let update = null, updateTold = false
+let update = null, updateTold = false, updating = false
+// Downloads and restarts by itself; if that fails, the release page is the way out
+async function installUpdate() {
+  if (updating) return
+  updating = true
+  const b = $('#btn-update'), btn = $('#ab-btn'), st = $('#ab-state')
+  const show = (s) => { b.textContent = s; st.textContent = `Скачиваем версию ${update.latest}: ${s}` }
+  btn.disabled = true
+  show('0%')
+  api.app.onUpdate((pct) => { if (updating) pct < 100 ? show(`${pct}%`) : (b.textContent = '…', st.textContent = 'Устанавливаем, плеер перезапустится') })
+  const r = await api.app.installUpdate()
+  if (r.success) return
+  updating = false
+  btn.disabled = false
+  b.textContent = `NEW ${update.latest}`
+  st.textContent = `Доступна версия ${update.latest}`
+  toast(`Не удалось обновить: ${r.error}`, 12000, { label: 'Скачать вручную', run: () => api.app.openReleases(update.url) })
+}
 async function checkUpdate(manual = false) {
+  if (updating) return
   const st = $('#ab-state'), btn = $('#ab-btn')
   if (manual) { st.textContent = 'Проверяем…'; st.classList.remove('new') }
   const r = (await api.app.checkUpdate()) || {}
@@ -1940,19 +1958,19 @@ async function checkUpdate(manual = false) {
     return
   }
   update = r
-  const open = () => api.app.openReleases(r.url)
+  const open = api.app.installUpdate ? installUpdate : () => api.app.openReleases(r.url)
   const b = $('#btn-update')
   b.classList.remove('hidden')
-  b.title = `Доступна версия ${r.latest} — открыть страницу загрузки`
+  b.title = `Доступна версия ${r.latest} — скачать и перезапустить плеер`
   b.textContent = `NEW ${r.latest}`
   b.onclick = open
   st.textContent = `Доступна версия ${r.latest}`
   st.classList.add('new')
-  btn.textContent = 'Скачать'
+  btn.textContent = 'Обновить'
   btn.onclick = open
   if (!updateTold) {
     updateTold = true
-    toast(`Доступна версия ${r.latest} — нажмите NEW вверху`)
+    toast(`Доступна версия ${r.latest}. Нажмите NEW вверху, плеер обновится сам`, 5000)
   }
 }
 let logoutArmed = null
