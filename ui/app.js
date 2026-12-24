@@ -113,11 +113,11 @@ const audio = $('#audio')
 
 // ---------- toast & errors ----------
 let toastTimer = null
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const el = $('#toast')
   el.innerHTML = `<div>${esc(msg)}</div>`
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => { el.innerHTML = '' }, 2600)
+  toastTimer = setTimeout(() => { el.innerHTML = '' }, ms)
 }
 function fail(msg) {
   msg = msg || 'Что-то пошло не так'
@@ -449,7 +449,7 @@ function openPicker(btn, options, value, onPick) {
   menu._anchor = btn
   const radio = value !== undefined
   menu.innerHTML = options.map((o) => radio
-    ? `<button role="menuitemradio" data-v="${esc(o.id)}" aria-checked="${o.id === value}">${esc(o.label)}${o.id === value ? icon('check', 'check') : ''}</button>`
+    ? `<button role="menuitemradio" data-v="${esc(o.id)}" aria-checked="${o.id === value}"${o.off ? ` class="off" title="${esc(o.off)}"` : ''}>${esc(o.label)}${o.off ? '<small>недоступна</small>' : ''}${o.id === value ? icon('check', 'check') : ''}</button>`
     : `<button role="menuitem" data-v="${esc(o.id)}">${o.icon ? icon(o.icon) : ''}${esc(o.label)}</button>`).join('')
   menu.classList.remove('hidden')
   btn.setAttribute('aria-expanded', 'true')

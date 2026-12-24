@@ -310,9 +310,14 @@ async function pickSpeaker(btn) {
   btn.classList.remove('busy')
   if (!r.success && !SP.id) return fail(r.error)
   const list = r.success ? r.data : [{ id: SP.id, name: SP.name }]
-  if (!list.length && !SP.id) return toast('Не нашли колонок, доступных по домашней сети')
-  openPicker(btn, [{ id: 'pc', label: 'Этот компьютер' }, ...list.map((s) => ({ id: s.id, label: s.name }))],
-    SP.id || 'pc', (id) => (id === 'pc' ? spLeave() : spUse(list.find((s) => s.id === id))))
+  if (!list.length && !SP.id) return toast('Не нашли колонок ни в аккаунте, ни в домашней сети')
+  openPicker(btn, [{ id: 'pc', label: 'Этот компьютер' }, ...list.map((s) => ({ id: s.id, label: s.name, off: s.why }))],
+    SP.id || 'pc', (id) => {
+      if (id === 'pc') return spLeave()
+      const s = list.find((x) => x.id === id)
+      if (s && s.why) toast(s.why, 6000)
+      else spUse(s)
+    })
 }
 function spMode() {
   const on = !!SP.id, b = $('#btn-out')

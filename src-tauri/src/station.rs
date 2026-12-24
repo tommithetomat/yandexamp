@@ -8,11 +8,12 @@
 //! The account token never goes to the speaker, only the speaker's own one, and
 //! only after it proves it owns the certificate Yandex gave us.
 
+use crate::mdns::{self, Near};
 use crate::yandex::{err, safe_id, Yandex, R};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -44,28 +45,171 @@ pub struct Speaker {
     cert: Vec<u8>,
 }
 
-/// Speakers from Yandex's list that can be reached over the home network.
-fn parse_list(v: &Value) -> Vec<Speaker> {
-    let list = v["devices"].as_array().map(Vec::as_slice).unwrap_or_default();
-    list.iter()
-        .filter_map(|d| {
-            let port = d["networkInfo"]["external_port"].as_u64().and_then(|p| u16::try_from(p).ok())?;
-            let addrs: Vec<SocketAddr> = d["networkInfo"]["ip_addresses"]
-                .as_array()?
-                .iter()
-                .filter_map(|a| a.as_str()?.parse::<IpAddr>().ok())
-                .filter(at_home)
-                .map(|ip| SocketAddr::new(ip, port))
-                .collect();
-            let id = safe_id(d["id"].as_str()?).ok()?.to_string();
-            let platform = safe_id(d["platform"].as_str()?).ok()?.to_string();
-            let cert = pem(d["glagol"]["security"]["server_certificate"].as_str()?)?;
-            (!addrs.is_empty()).then(|| Speaker {
-                name: d["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Колонка").to_string(),
-                id, platform, addrs, cert,
-            })
-        })
+/// A speaker the player can't connect to, and why.
+#[derive(Debug, PartialEq)]
+struct Absent {
+    id: String,
+    name: String,
+    why: String,
+}
+
+const NO_CERT: &str = "Яндекс не прислал сертификат колонки, без него подключаться небезопасно";
+const NOT_OURS: &str = "Есть в домашней сети, но не привязана к этому аккаунту Яндекса";
+
+/// The port speakers listen on unless Yandex names another one.
+const PORT: u16 = 1961;
+
+/// Connections tried at once. A Mac app may only have 256 files open.
+const AT_ONCE: usize = if cfg!(target_os = "macos") { 128 } else { 256 };
+
+/// The list also has phones with Yandex apps.
+fn is_speaker(d: &Value) -> bool {
+    d["platform"].as_str().is_some_and(|p| p.starts_with("yandex") && !p.contains("app"))
+}
+
+fn cloud_addrs(d: &Value) -> Vec<SocketAddr> {
+    let net = &d["networkInfo"];
+    let port = net["external_port"].as_u64().or_else(|| net["external_port"].as_str()?.parse().ok())
+        .or(is_speaker(d).then_some(PORT as u64));
+    let Some(port) = port.and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0) else { return Vec::new() };
+    let ips = net["ip_addresses"].as_array().map(Vec::as_slice).unwrap_or_default();
+    ips.iter()
+        .filter_map(|a| a.as_str()?.parse::<IpAddr>().ok())
+        .filter(at_home)
+        .map(|ip| SocketAddr::new(ip, port))
         .collect()
+}
+
+/// The account's speakers and those that can't be used. A speaker without
+/// addresses still has to be searched for. `near` are the ones that answered in it: Yandex's list may lack an address.
+fn sort_out(v: &Value, near: &[Near]) -> (Vec<Speaker>, Vec<Absent>) {
+    let (mut found, mut absent) = (Vec::new(), Vec::new());
+    let mut listed = Vec::new();
+    for d in v["devices"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let text = |k: &str| safe_id(d[k].as_str().unwrap_or("")).ok().map(String::from);
+        let (Some(id), Some(platform)) = (text("id"), text("platform")) else { continue };
+        listed.push(id.clone());
+        let here: Vec<SocketAddr> =
+            near.iter().filter(|n| n.id.eq_ignore_ascii_case(&id) && at_home(&n.addr.ip())).map(|n| n.addr).collect();
+        let cloud = cloud_addrs(d);
+        if here.is_empty() && cloud.is_empty() && !is_speaker(d) {
+            continue;
+        }
+        let name = d["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Колонка").to_string();
+        let mut addrs = here;
+        for a in cloud {
+            if !addrs.contains(&a) {
+                addrs.push(a);
+            }
+        }
+        match d["glagol"]["security"]["server_certificate"].as_str().and_then(pem) {
+            None => absent.push(Absent { id, name, why: NO_CERT.into() }),
+            Some(cert) => found.push(Speaker { id, name, platform, addrs, cert }),
+        }
+    }
+    for n in near.iter().filter(|n| at_home(&n.addr.ip())) {
+        if !listed.iter().any(|id| id.eq_ignore_ascii_case(&n.id)) {
+            listed.push(n.id.clone());
+            absent.push(Absent { id: n.id.clone(), name: model(&n.platform).into(), why: NOT_OURS.into() });
+        }
+    }
+    (found, absent)
+}
+
+fn model(platform: &str) -> &'static str {
+    match platform {
+        "yandexstation" => "Яндекс Станция",
+        "yandexstation_2" => "Станция Макс",
+        "yandexmidi" => "Станция 2",
+        "yandexmini" => "Станция Мини",
+        "yandexmicro" => "Станция Лайт",
+        "yandexmodule" => "Яндекс Модуль",
+        _ => "Колонка",
+    }
+}
+
+async fn look(ym: &Yandex) -> R<(Vec<Speaker>, Vec<Absent>)> {
+    let v = ym.glagol("device_list").await?;
+    let devices = v["devices"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let known: Vec<IpAddr> = devices.iter().flat_map(cloud_addrs).map(|a| a.ip()).collect();
+    let own = mdns::own_ips(&known);
+    let (found, mut absent) = sort_out(&v, &mdns::find(&own).await);
+    let (mut found, mut lost): (Vec<_>, Vec<_>) = found.into_iter().partition(|s| !s.addrs.is_empty());
+    if !lost.is_empty() {
+        let own: Vec<Ipv4Addr> = own.iter().filter_map(|ip| match ip {
+            IpAddr::V4(v) if v.is_private() => Some(*v),
+            _ => None,
+        }).collect();
+        search(&mut lost, &own).await;
+        for s in lost {
+            if s.addrs.is_empty() {
+                absent.push(Absent { id: s.id, name: s.name, why: not_found(&own) });
+            } else {
+                found.push(s);
+            }
+        }
+    }
+    Ok((found, absent))
+}
+
+/// Names the network searched, so it can be compared with the speaker's own
+/// address in Yandex's app.
+fn not_found(own: &[Ipv4Addr]) -> String {
+    let mut nets: Vec<String> = own.iter().map(|ip| { let o = ip.octets(); format!("{}.{}.{}.x", o[0], o[1], o[2]) }).collect();
+    nets.dedup();
+    match nets.is_empty() {
+        true => "Не найдена: компьютер не подключён к домашней сети".into(),
+        false => format!("Не отвечает в сети компьютера ({}). Возможно, колонка в другой или гостевой сети Wi-Fi", nets.join(", ")),
+    }
+}
+
+/// The other addresses of the home networks (the usual 254 of each).
+fn neighbours(own: &[Ipv4Addr]) -> Vec<IpAddr> {
+    let mut all: Vec<Ipv4Addr> = own.iter().take(4)
+        .flat_map(|ip| { let o = ip.octets(); (1..255).map(move |n| Ipv4Addr::new(o[0], o[1], o[2], n)) })
+        .filter(|ip| !own.contains(ip))
+        .collect();
+    all.sort();
+    all.dedup();
+    all.into_iter().map(IpAddr::V4).collect()
+}
+
+/// Asks every address of the home networks. A speaker asleep on Wi-Fi may miss
+/// the first knock, so there's a second, more patient one.
+async fn search(lost: &mut [Speaker], own: &[Ipv4Addr]) {
+    for wait in [1200, 2500] {
+        let open = listening(neighbours(own), PORT, Duration::from_millis(wait)).await;
+        recognise(lost, &open).await;
+        if lost.iter().all(|s| !s.addrs.is_empty()) {
+            return;
+        }
+    }
+}
+
+/// Which of them accept connections on the port. Announcements often get lost
+/// between Wi-Fi and cable, a plain connection doesn't.
+async fn listening(ips: Vec<IpAddr>, port: u16, wait: Duration) -> Vec<SocketAddr> {
+    futures::stream::iter(ips)
+        .map(|ip| async move {
+            let addr = SocketAddr::new(ip, port);
+            matches!(timeout(wait, TcpStream::connect(addr)).await, Ok(Ok(_))).then_some(addr)
+        })
+        .buffer_unordered(AT_ONCE)
+        .filter_map(|a| async move { a })
+        .collect()
+        .await
+}
+
+/// Gives each speaker the address that proves to hold its certificate.
+async fn recognise(lost: &mut [Speaker], open: &[SocketAddr]) {
+    futures::future::join_all(lost.iter_mut().filter(|s| s.addrs.is_empty()).map(|s| async move {
+        let cert = &s.cert;
+        let tries = open.iter().map(|a| async move {
+            matches!(timeout(Duration::from_secs(3), secure(*a, cert)).await, Ok(Ok(_))).then_some(*a)
+        });
+        let addrs = futures::future::join_all(tries).await.into_iter().flatten().collect();
+        s.addrs = addrs;
+    })).await;
 }
 
 fn at_home(ip: &IpAddr) -> bool {
@@ -181,7 +325,8 @@ impl ServerCertVerifier for Pinned {
 type Cmd = (String, Value);
 type Socket = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<TcpStream>>;
 
-async fn open(addr: SocketAddr, cert: &[u8]) -> R<Socket> {
+/// A connection to whoever holds the certificate; nothing is sent over it yet.
+async fn secure(addr: SocketAddr, cert: &[u8]) -> R<tokio_rustls::client::TlsStream<TcpStream>> {
     let crypto = Arc::new(ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(crypto.clone())
         .with_safe_default_protocol_versions()
@@ -191,10 +336,14 @@ async fn open(addr: SocketAddr, cert: &[u8]) -> R<Socket> {
         .with_no_client_auth();
     let tcp = TcpStream::connect(addr).await.map_err(err)?;
     let _ = tcp.set_nodelay(true);
-    let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+    tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(ServerName::IpAddress(addr.ip().into()), tcp)
         .await
-        .map_err(err)?;
+        .map_err(err)
+}
+
+async fn open(addr: SocketAddr, cert: &[u8]) -> R<Socket> {
+    let tls = secure(addr, cert).await?;
     let (ws, _) = tokio_tungstenite::client_async(format!("wss://{addr}/"), tls).await.map_err(err)?;
     Ok(ws)
 }
@@ -254,8 +403,10 @@ pub struct Station {
 
 impl Station {
     pub async fn list(&self, ym: &Yandex) -> R<Value> {
-        let found = parse_list(&ym.glagol("device_list").await?);
-        let out = found.iter().map(|s| json!({ "id": s.id, "name": s.name })).collect();
+        let (found, absent) = look(ym).await?;
+        let out = found.iter().map(|s| json!({ "id": s.id, "name": s.name }))
+            .chain(absent.iter().map(|a| json!({ "id": a.id, "name": a.name, "why": a.why })))
+            .collect();
         *self.speakers.lock().unwrap() = found;
         Ok(Value::Array(out))
     }
@@ -312,18 +463,47 @@ mod tests {
     use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
 
     #[test]
-    fn list_keeps_only_reachable_speakers() {
+    fn list_tells_reachable_speakers_from_the_rest() {
         let cert = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
-        let dev = |id: &str, net: Value| json!({ "id": id, "name": "Кухня", "platform": "yandexmini",
+        let dev = |id: &str, platform: &str, cert: &str, net: Value| json!({ "id": id, "name": "Кухня", "platform": platform,
             "glagol": { "security": { "server_certificate": cert } }, "networkInfo": net });
-        let got = parse_list(&json!({ "devices": [
-            dev("a", json!({ "external_port": 1961, "ip_addresses": ["192.168.1.9", "8.8.8.8"] })),
-            dev("b", json!({ "external_port": 1961, "ip_addresses": ["8.8.8.8"] })),
-            dev("c", Value::Null),
-        ]}));
-        assert_eq!(got.len(), 1);
-        assert_eq!((got[0].id.as_str(), got[0].addrs.len(), got[0].cert.as_slice()), ("a", 1, &[1u8, 2, 3][..]));
-        assert!(parse_list(&json!({})).is_empty());
+        let v = json!({ "devices": [
+            dev("a", "yandexmini", cert, json!({ "external_port": 1961, "ip_addresses": ["192.168.1.9", "8.8.8.8"] })),
+            dev("b", "yandexmini", cert, json!({ "external_port": 1961, "ip_addresses": ["8.8.8.8"] })),
+            dev("c", "yandexstation", cert, Value::Null),
+            dev("d", "yandexstation", "", json!({ "external_port": 1961, "ip_addresses": ["192.168.1.7"] })),
+            dev("e", "iot_app_android", cert, Value::Null),
+            dev("f", "iot_app_android", cert, json!({ "ip_addresses": ["192.168.1.30"] })),
+            dev("g", "yandexstation", cert, json!({ "ip_addresses": ["192.168.1.31"] })),
+        ]});
+        let near = |id: &str, addr: &str| Near { id: id.into(), platform: "yandexstation".into(), addr: addr.parse().unwrap() };
+        let why = |l: &[Absent]| l.iter().map(|a| (a.id.clone(), a.why.clone())).collect::<Vec<_>>();
+        let ids = |l: &[Speaker]| l.iter().map(|s| (s.id.clone(), s.addrs.len())).collect::<Vec<_>>();
+
+        let (found, absent) = sort_out(&v, &[]);
+        assert_eq!(ids(&found), [("a".into(), 1), ("b".into(), 0), ("c".into(), 0), ("g".into(), 1)]);
+        assert_eq!(found[3].addrs, ["192.168.1.31:1961".parse().unwrap()]);
+        assert_eq!((found[0].id.as_str(), found[0].addrs.len(), found[0].cert.as_slice()), ("a", 1, &[1u8, 2, 3][..]));
+        assert_eq!(why(&absent), [("d".into(), NO_CERT.into())]);
+
+        // The home network fills in the address; a new one goes before the old one
+        let (found, absent) = sort_out(&v, &[near("C", "192.168.1.5:1961"), near("a", "192.168.1.20:1961"),
+            near("z", "192.168.1.6:1961"), near("b", "8.8.8.8:1961")]);
+        assert_eq!(ids(&found), [("a".into(), 2), ("b".into(), 0), ("c".into(), 1), ("g".into(), 1)]);
+        assert_eq!(found[0].addrs, ["192.168.1.20:1961".parse().unwrap(), "192.168.1.9:1961".parse().unwrap()]);
+        assert_eq!(found[2].addrs, ["192.168.1.5:1961".parse().unwrap()]);
+        assert_eq!(why(&absent), [("d".into(), NO_CERT.into()), ("z".into(), NOT_OURS.into())]);
+        assert_eq!(absent[1].name, "Яндекс Станция");
+        assert_eq!(sort_out(&json!({}), &[]).0.len(), 0);
+    }
+
+    #[test]
+    fn searches_only_the_home_network() {
+        let own = ["192.168.1.7", "192.168.1.8", "10.0.0.3"].map(|a| a.parse::<Ipv4Addr>().unwrap());
+        let all = neighbours(&own);
+        assert_eq!(all.len(), 254 * 2 - 3);
+        assert!(all.iter().all(at_home) && !all.contains(&own[0].into()));
+        assert!(not_found(&own).contains("(192.168.1.x, 10.0.0.x)"));
     }
 
     #[test]
@@ -367,7 +547,7 @@ mod tests {
                 loop {
                     let (tcp, _) = listener.accept().await.unwrap();
                     let Ok(tls) = acceptor.accept(tcp).await else { continue };
-                    let mut ws = tokio_tungstenite::accept_async(tls).await.unwrap();
+                    let Ok(mut ws) = tokio_tungstenite::accept_async(tls).await else { continue };
                     while let Some(Ok(Message::Text(t))) = ws.next().await {
                         let v: Value = serde_json::from_str(&t).unwrap();
                         assert_eq!(v["conversationToken"], "tok");
@@ -377,6 +557,15 @@ mod tests {
                 }
             });
             assert!(open(addr, b"another certificate").await.is_err());
+
+            // Searched for by address, only the certificate's owner is recognised
+            let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+            assert_eq!(listening(vec![addr.ip()], addr.port(), QUIET).await, [addr]);
+            assert!(listening(vec![nobody.ip()], nobody.port(), QUIET).await.is_empty());
+            let lost = |cert: &[u8]| Speaker { id: "x".into(), name: "x".into(), platform: "x".into(), addrs: vec![], cert: cert.to_vec() };
+            let mut two = [lost(&cert), lost(b"another certificate")];
+            recognise(&mut two, &[nobody, addr]).await;
+            assert_eq!((two[0].addrs.as_slice(), two[1].addrs.len()), (&[addr][..], 0));
 
             let ws = open(addr, &cert).await.unwrap();
             let (tx, mut rx) = mpsc::channel(4);
@@ -407,8 +596,25 @@ mod tests {
             let saved = crate::vault::load().expect("no saved session");
             let ym = Yandex::new();
             ym.set_token(saved.token, saved.uid).await;
-            let list = parse_list(&ym.glagol("device_list").await.unwrap());
-            println!("{} reachable by address", list.len());
+            // As if Yandex sent no addresses: the network alone must be enough
+            let mut v = ym.glagol("device_list").await.unwrap();
+            let own = mdns::own_ips(&[]);
+            let near = mdns::find(&own).await;
+            for d in v["devices"].as_array_mut().unwrap() {
+                d["networkInfo"] = Value::Null;
+            }
+            let (list, absent) = sort_out(&v, &near);
+            println!("{} found by the network alone, {} not reachable", list.len(), absent.len());
+            // And without announcements either
+            let (mut lost, _) = sort_out(&v, &[]);
+            let v4: Vec<Ipv4Addr> = own.iter().filter_map(|i| if let IpAddr::V4(v) = i { Some(*v) } else { None }).collect();
+            let t = Instant::now();
+            search(&mut lost, &v4).await;
+            println!("by address: {} of {} recognised, {} ms",
+                lost.iter().filter(|s| !s.addrs.is_empty()).count(), lost.len(), t.elapsed().as_millis());
+            let t = Instant::now();
+            let (list2, absent2) = look(&ym).await.unwrap();
+            println!("{} found in full, {} not reachable, {} ms", list2.len(), absent2.len(), t.elapsed().as_millis());
             for sp in list {
                 let v = ym.glagol(&format!("token?device_id={}&platform={}", sp.id, sp.platform)).await.unwrap();
                 let ws = match connect(&sp).await {

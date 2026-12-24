@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod mac_window;
+mod mdns;
 mod overlay;
 mod station;
 mod stream;
