@@ -415,29 +415,71 @@ async fn talk(
     }
 }
 
+/// The speakers found last. One search at a time: each opens many connections.
+#[derive(Default)]
+struct Known {
+    speakers: Mutex<Vec<Speaker>>,
+    looking: tokio::sync::Mutex<()>,
+}
+
+impl Known {
+    fn get(&self, id: &str) -> Option<Speaker> {
+        self.speakers.lock().unwrap().iter().find(|s| s.id == id).cloned()
+    }
+
+    async fn refresh(&self, ym: &Yandex) -> R<(Vec<Speaker>, Vec<Absent>)> {
+        let (found, absent) = look(ym).await?;
+        *self.speakers.lock().unwrap() = found.clone();
+        Ok((found, absent))
+    }
+
+    /// The UI remembers speakers between runs, so one may be chosen before any search.
+    async fn find(&self, ym: &Yandex, id: &str) -> R<Speaker> {
+        if let Some(s) = self.get(id) {
+            return Ok(s);
+        }
+        let _one = self.looking.lock().await;
+        if let Some(s) = self.get(id) {
+            return Ok(s); // found by the search we waited for
+        }
+        let (_, absent) = self.refresh(ym).await?;
+        self.get(id).ok_or_else(|| absent.into_iter().find(|a| a.id == id).map_or("Колонка не найдена".into(), |a| a.why))
+    }
+}
+
 #[derive(Default)]
 pub struct Station {
-    speakers: Mutex<Vec<Speaker>>,
+    known: Arc<Known>,
     running: Mutex<Option<(tauri::async_runtime::JoinHandle<()>, mpsc::Sender<Cmd>)>>,
 }
 
 impl Station {
     pub async fn list(&self, ym: &Yandex) -> R<Value> {
-        let (found, absent) = look(ym).await?;
+        let _one = self.known.looking.lock().await;
+        let (found, absent) = self.known.refresh(ym).await?;
         let out = found.iter().map(|s| json!({ "id": s.id, "name": s.name }))
             .chain(absent.iter().map(|a| json!({ "id": a.id, "name": a.name, "why": a.why, "access": asks_access(&a.why) })))
             .collect();
-        *self.speakers.lock().unwrap() = found;
         Ok(Value::Array(out))
+    }
+
+    /// Signed out: the next account has its own speakers.
+    pub fn forget(&self) {
+        self.stop();
+        self.known.speakers.lock().unwrap().clear();
     }
 
     /// Connects in the background and keeps the connection up; `emit` gets
     /// `{kind: "state" | "lost" | "closed"}` messages.
     pub fn start(&self, ym: Arc<Yandex>, id: &str, emit: impl Fn(Value) + Send + Sync + 'static) -> R<()> {
-        let sp = self.speakers.lock().unwrap().iter().find(|s| s.id == id).cloned().ok_or("Колонка не найдена")?;
+        let (known, id) = (self.known.clone(), safe_id(id)?.to_string());
         self.stop();
         let (tx, mut rx) = mpsc::channel::<Cmd>(16);
         let task = tauri::async_runtime::spawn(async move {
+            let mut sp = match known.find(&ym, &id).await {
+                Ok(sp) => sp,
+                Err(why) => return emit(json!({ "kind": "closed", "access": asks_access(&why), "error": why })),
+            };
             let mut fails = 0;
             loop {
                 let path = format!("token?device_id={}&platform={}", sp.id, sp.platform);
@@ -454,6 +496,13 @@ impl Station {
                 }
                 emit(json!({ "kind": "lost" }));
                 tokio::time::sleep(Duration::from_secs(fails as u64)).await;
+                if fails == 2 {
+                    // The router may have given it another address
+                    let _one = known.looking.lock().await;
+                    if known.refresh(&ym).await.is_ok() {
+                        sp = known.get(&id).unwrap_or(sp);
+                    }
+                }
                 while rx.try_recv().is_ok() {} // commands from before the break are stale
             }
         });

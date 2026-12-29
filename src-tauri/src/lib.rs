@@ -141,6 +141,7 @@ async fn logout(st: St<'_>) -> R<()> {
     st.ym.revoke().await;
     st.ym.clear().await;
     st.cache.clear();
+    st.station.forget();
     vault::clear();
     Ok(())
 }
@@ -235,6 +236,31 @@ async fn wave_feedback(st: St<'_>, kind: String, track_id: Option<String>, playe
 #[tauri::command]
 async fn get_playlist_tracks(st: St<'_>, uid: String, kind: i64) -> R<Value> {
     st.ym.playlist_tracks(&uid, kind).await
+}
+
+#[tauri::command]
+async fn create_playlist(st: St<'_>, title: String) -> R<Value> {
+    st.ym.create_playlist(&title).await
+}
+
+#[tauri::command]
+async fn rename_playlist(st: St<'_>, kind: i64, title: String) -> R<()> {
+    st.ym.rename_playlist(kind, &title).await
+}
+
+#[tauri::command]
+async fn delete_playlist(st: St<'_>, kind: i64) -> R<()> {
+    st.ym.delete_playlist(kind).await
+}
+
+#[tauri::command]
+async fn add_to_playlist(st: St<'_>, kind: i64, ids: Vec<String>) -> R<Value> {
+    st.ym.add_to_playlist(kind, &ids).await
+}
+
+#[tauri::command]
+async fn remove_from_playlist(st: St<'_>, kind: i64, track_id: String) -> R<Value> {
+    st.ym.remove_from_playlist(kind, &track_id).await
 }
 
 #[tauri::command]
@@ -605,6 +631,11 @@ pub fn run() {
             get_wave_tracks,
             wave_feedback,
             get_playlist_tracks,
+            create_playlist,
+            rename_playlist,
+            delete_playlist,
+            add_to_playlist,
+            remove_from_playlist,
             get_lyrics,
             get_stations_list,
             get_station_tracks,

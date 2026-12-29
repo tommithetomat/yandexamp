@@ -92,6 +92,7 @@ const EQF = BANDS.map((b) => b.f)
 const savedEq = store.get('eq', null)
 const S = {
   finish: store.get('finish', 'aluminium'),
+  pl: store.get('queuePl', null),
   viz: Math.min(VIZ.length - 1, Math.max(0, store.get('viz', 0) | 0)),
   vol: store.get('vol', 72), bal: store.get('bal', 0),
   eqOn: store.get('eqOn', true),
@@ -374,8 +375,13 @@ function renderSide() {
   const mine = $('#nav-mine')
   if (S.mine === null) mine.innerHTML = '<p class="muted">Загружаем…</p>'
   else if (S.mine.error) mine.innerHTML = `<p class="muted">${esc(S.mine.error)} · <button class="link" data-retry>Повторить</button></p>`
-  else if (!S.mine.length) mine.innerHTML = '<p class="muted">Своих плейлистов пока нет</p>'
-  else mine.innerHTML = S.mine.map((p) => navBtn(`pl:${p.uid}:${p.kind}`, p.title, 'list', p.trackCount || '')).join('')
+  else if (!S.mine.length) mine.innerHTML = '<p class="muted">Пока пусто. Нажмите «+», чтобы собрать свой плейлист</p>'
+  else {
+    mine.innerHTML = S.mine.map((p) => {
+      const b = navBtn(`pl:${p.uid}:${p.kind}`, p.title, 'list', p.trackCount || '')
+      return p.own ? `<div class="nav-row" data-pl="${esc(p.kind)}">${b}<button class="row-b opens-menu" aria-haspopup="menu" aria-label="Действия с плейлистом «${esc(p.title)}»">${icon('more')}</button></div>` : b
+    }).join('')
+  }
 
   $('#nav-open').innerHTML = OPEN.map((o) =>
     `<button class="key tile" data-src="${o.key}" data-label="${o.label}" aria-current="${S.nav === o.key ? 'page' : 'false'}">${icon(o.icon)}<span>${o.label}</span></button>`).join('')
@@ -449,7 +455,7 @@ function openPicker(btn, options, value, onPick) {
   if (!menu.classList.contains('hidden') && menu._anchor === btn) return closeMenu()
   menu._anchor = btn
   const radio = value !== undefined
-  menu.innerHTML = options.map((o) => radio
+  menu.innerHTML = options.map((o) => o.busy ? `<button role="menuitem" class="off" disabled>${esc(o.label)}</button>` : radio
     ? `<button role="menuitemradio" data-v="${esc(o.id)}" aria-checked="${o.id === value}"${o.off ? ` class="off" title="${esc(o.off)}"` : ''}>${esc(o.label)}${o.off ? '<small>недоступна</small>' : ''}${o.id === value ? icon('check', 'check') : ''}</button>`
     : `<button role="menuitem" data-v="${esc(o.id)}">${o.icon ? icon(o.icon) : ''}${esc(o.label)}</button>`).join('')
   menu.classList.remove('hidden')
@@ -497,8 +503,9 @@ async function openSource(key, label) {
   toast(`Загружаем: ${label}`)
   const r = await loader()
   if (!r.success) return fail(r.error)
-  if (!r.data.tracks.length) return toast('Здесь пока пусто')
-  setQueue(r.data.tracks, label || r.data.title, false)
+  const own = ownPlaylist(key)
+  if (!r.data.tracks.length) return own ? toast('Плейлист пуст. Добавьте в него треки: «⋯» у трека → «Добавить в плейлист»', 6000) : toast('Здесь пока пусто')
+  setQueue(r.data.tracks, label || r.data.title, false, own && key)
   playAt(0, false)
 }
 
@@ -533,11 +540,13 @@ function extendWave(force = false) {
 }
 
 // ---------- queue & playback ----------
-function setQueue(tracks, source, wave) {
+// `pl`: the user's own playlist these tracks are, as pl:uid:kind
+function setQueue(tracks, source, wave, pl = null) {
   S.queue = tracks.slice()
   S.cur = -1
   S.source = source
   S.wave = !!wave
+  S.pl = pl || null
   S.history = []
   saveQueue()
   renderQueue()
@@ -549,6 +558,7 @@ function saveQueue() {
   store.set('cur', S.cur)
   store.set('source', S.source)
   store.set('waveMode', S.wave)
+  store.set('queuePl', S.pl)
 }
 
 let playSeq = 0
@@ -738,6 +748,119 @@ function playFromSearch(t) {
   saveQueue()
   renderQueue()
   playAt(at)
+}
+
+// ---------- own playlists ----------
+const ownPlaylist = (key) => (Array.isArray(S.mine) ? S.mine : []).find((p) => p.own && `pl:${p.uid}:${p.kind}` === key)
+const tracksN = (n) => `${n} ${plural(n, 'трек', 'трека', 'треков')}`
+
+// A question in the window: resolves to the typed text (or true), null if cancelled
+let askDone = null
+function ask({ title, text = '', value = null, ok }) {
+  closeMenu()
+  if (askDone) askDone(null)
+  const box = $('#ask'), input = $('#ask-input'), was = document.activeElement
+  $('#ask-title').textContent = title
+  $('#ask-text').textContent = text
+  $('#ask-text').classList.toggle('hidden', !text)
+  $('#ask-ok').textContent = ok
+  input.classList.toggle('hidden', value === null)
+  input.value = value || ''
+  box.classList.remove('hidden')
+  if (value === null) $('button[data-cancel]', box).focus()
+  else { input.focus(); input.select() }
+  return new Promise((done) => {
+    askDone = (v) => {
+      askDone = null
+      box.classList.add('hidden')
+      if (was && was.isConnected) was.focus()
+      done(v)
+    }
+  })
+}
+function bindAsk() {
+  const box = $('#ask'), input = $('#ask-input')
+  box.addEventListener('click', (e) => { if (e.target.closest('[data-cancel]') && askDone) askDone(null) })
+  $('form', box).addEventListener('submit', (e) => {
+    e.preventDefault()
+    if (!askDone) return
+    if (input.classList.contains('hidden')) return askDone(true)
+    const v = input.value.trim()
+    if (v) askDone(v)
+    else input.focus()
+  })
+}
+
+async function newPlaylist(title = '') {
+  if (!Array.isArray(S.mine)) return toast('Плейлисты ещё не загрузились')
+  const name = await ask({ title: 'Новый плейлист', value: title, ok: 'Создать' })
+  if (!name) return null
+  const r = await api.yandex.createPlaylist(name)
+  if (!r.success) return fail(r.error)
+  S.mine.unshift(r.data)
+  renderSide()
+  toast(`Плейлист «${name}» создан`)
+  return r.data
+}
+// The list of own playlists for `tracks`; `title` is offered for a new one
+function pickPlaylist(tracks, rect, title = '') {
+  if (!Array.isArray(S.mine)) return toast('Плейлисты ещё не загрузились')
+  const own = S.mine.filter((p) => p.own)
+  popMenu(rect, [['new', 'plus', 'Новый плейлист…'], ...own.map((p) => [String(p.kind), 'list', p.title])], async (v) => {
+    const p = v === 'new' ? await newPlaylist(title) : own.find((x) => String(x.kind) === v)
+    if (p) addToPlaylist(p, tracks)
+  })
+}
+async function addToPlaylist(p, tracks) {
+  if (tracks.length > 100) toast(`Добавляем ${tracksN(tracks.length)}…`, 60000)
+  const r = await api.yandex.addToPlaylist(p.kind, tracks.map((t) => t.id))
+  if (!r.success) return fail(r.error)
+  const { added, trackCount } = r.data
+  p.trackCount = trackCount
+  renderSide()
+  if (S.pl === `pl:${p.uid}:${p.kind}`) {
+    const have = new Set(S.queue.map((t) => String(t.id)))
+    S.queue.push(...tracks.filter((t) => !have.has(String(t.id))))
+    saveQueue()
+    renderQueue()
+  }
+  if (!added) toast(tracks.length > 1 ? `Все эти треки уже есть в «${p.title}»` : `Уже есть в «${p.title}»`)
+  else toast(tracks.length > 1 ? `В «${p.title}» добавлено: ${tracksN(added)}` : `Добавлено в «${p.title}»`)
+}
+async function removeFromPlaylist(t) {
+  const key = S.pl, p = ownPlaylist(key)
+  if (!p) return
+  const r = await api.yandex.removeFromPlaylist(p.kind, t.id)
+  if (!r.success) return fail(r.error)
+  p.trackCount = r.data.trackCount
+  renderSide()
+  // What plays goes on playing
+  const i = S.queue.indexOf(t)
+  if (S.pl === key && i >= 0 && i !== S.cur) removeAt(i)
+  toast(r.data.removed ? `Убрано из «${p.title}»` : `Этого трека нет в «${p.title}»`)
+}
+function playlistMenu(p, rect) {
+  popMenu(rect, [['name', 'pen', 'Переименовать'], ['del', 'trash', 'Удалить плейлист', 'danger']], async (m) => {
+    const key = `pl:${p.uid}:${p.kind}`
+    if (m === 'name') {
+      const name = await ask({ title: 'Название плейлиста', value: p.title, ok: 'Сохранить' })
+      if (!name || name === p.title) return
+      const r = await api.yandex.renamePlaylist(p.kind, name)
+      if (!r.success) return fail(r.error)
+      p.title = name
+      if (S.pl === key) { S.source = name; saveQueue(); renderQueue(); renderNowPlaying() }
+      return renderSide()
+    }
+    const yes = await ask({ title: `Удалить «${p.title}»?`, text: `Плейлист (${tracksN(p.trackCount || 0)}) исчезнет из Яндекс Музыки на всех устройствах. Вернуть его нельзя.`, ok: 'Удалить' })
+    if (!yes) return
+    const r = await api.yandex.deletePlaylist(p.kind)
+    if (!r.success) return fail(r.error)
+    S.mine = S.mine.filter((x) => x !== p)
+    if (S.pl === key) { S.pl = null; saveQueue() }
+    if (S.nav === key) { S.nav = null; store.set('nav', null) }
+    renderSide()
+    toast(`Плейлист «${p.title}» удалён`)
+  })
 }
 
 async function toggleLike(t) {
@@ -1144,33 +1267,43 @@ function bindDrag() {
 }
 
 // ---------- context menu ----------
-function openMenu(t, kind, i, rect) {
-  const ars = artistsOf(t)
-  const who = ars.length > 1 ? ars.map((a) => [`artist:${a.id}`, 'user', a.name]) : [['artist', 'user', 'Об исполнителе']]
-  const items = kind === 'q'
-    ? [['next', 'next-up', 'Поставить следующим'], ['radio', 'radio', 'Радио по треку'], ...who, ['del', 'trash', 'Убрать из очереди', 'danger']]
-    : [['playnext', 'next-up', 'Играть следующим'], ['add', 'list', 'Добавить в очередь'], ['radio', 'radio', 'Радио по треку'], ...who]
+function popMenu(rect, items, onPick) {
   const menu = $('#menu')
   menu._anchor = null
-  menu.innerHTML = items.map(([a, ic, l, c]) => `<button role="menuitem" data-m="${esc(a)}" class="${c || ''}">${icon(ic)}${esc(l)}</button>`).join('')
+  menu.style.minWidth = ''
+  menu.innerHTML = items.map(([a, ic, l, c]) => `<button role="menuitem" data-m="${esc(a)}" class="${c || ''}">${icon(ic)}<span>${esc(l)}</span></button>`).join('')
   menu.classList.remove('hidden')
+  menu.scrollTop = 0
   const w = menu.offsetWidth, h = menu.offsetHeight
   menu.style.left = Math.max(8, Math.min(rect.right - w, innerWidth - w - 8)) + 'px'
-  menu.style.top = (rect.bottom + h + 8 > innerHeight ? rect.top - h - 4 : rect.bottom + 4) + 'px'
+  menu.style.top = Math.max(8, rect.bottom + h + 8 <= innerHeight ? rect.bottom + 4 : rect.top - h - 4) + 'px'
   menu.onclick = (e) => {
     const b = e.target.closest('button[data-m]')
     if (!b) return
     closeMenu()
-    const m = b.dataset.m
+    // Later: this very click, on its way up, closes whatever menu it finds open
+    setTimeout(() => onPick(b.dataset.m))
+  }
+  $('button', menu).focus()
+}
+function openMenu(t, kind, i, rect) {
+  const ars = artistsOf(t)
+  const who = ars.length > 1 ? ars.map((a) => [`artist:${a.id}`, 'user', a.name]) : [['artist', 'user', 'Об исполнителе']]
+  const items = kind === 'q'
+    ? [['next', 'next-up', 'Поставить следующим'], ['topl', 'list-plus', 'Добавить в плейлист'], ['radio', 'radio', 'Радио по треку'], ...who,
+      ...(ownPlaylist(S.pl) ? [['unpl', 'trash', 'Убрать из плейлиста', 'danger']] : []), ['del', 'close', 'Убрать из очереди', 'danger']]
+    : [['playnext', 'next-up', 'Играть следующим'], ['add', 'list', 'Добавить в очередь'], ['topl', 'list-plus', 'Добавить в плейлист'], ['radio', 'radio', 'Радио по треку'], ...who]
+  popMenu(rect, items, (m) => {
     if (m === 'next') queueNext(i)
     else if (m === 'del') removeAt(i)
+    else if (m === 'topl') pickPlaylist([t], rect)
+    else if (m === 'unpl') removeFromPlaylist(t)
     else if (m === 'playnext') insertNext(t)
     else if (m === 'add') appendTrack(t)
     else if (m === 'radio') trackRadio(t)
     else if (m === 'artist') openArtist(t)
     else if (m.startsWith('artist:')) openArtist({ artistId: m.slice(7) })
-  }
-  $('button', menu).focus()
+  })
 }
 function closeMenu() {
   $('#menu').classList.add('hidden')
@@ -1988,6 +2121,8 @@ async function logout() {
   audio.pause()
   audio.removeAttribute('src')
   await api.yandex.logout()
+  spLeave()
+  store.set('speakers', [])
   S.liked = new Set()
   S.mine = null
   S.stations = null
@@ -1997,7 +2132,7 @@ async function logout() {
 // ---------- wiring ----------
 function bind() {
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#menu, [data-a="more"], .pick, #np-artist, #mv-artist')) closeMenu()
+    if (!e.target.closest('#menu, [data-a="more"], .opens-menu, .pick, #np-artist, #mv-artist')) closeMenu()
     if (!e.target.closest('#viz-gallery, #viz-pick')) closeGallery()
     const act = e.target.closest('[data-act]')?.dataset.act
     if (act === 'tray') api.window.minimize()
@@ -2009,7 +2144,7 @@ function bind() {
     else if (act === 'next') skip()
   })
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeMenu(); closeGallery(); closeSettings() }
+    if (e.key === 'Escape') { if (askDone) return askDone(null); closeMenu(); closeGallery(); closeSettings() }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !S.mini && !$('#player').classList.contains('hidden')) {
       e.preventDefault()
       $('#search').focus()
@@ -2087,6 +2222,30 @@ function bind() {
     if (b) openSource(b.dataset.src, b.dataset.label)
   }
   $('.side').addEventListener('click', sources)
+
+  // own playlists
+  bindAsk()
+  const plOf = (e) => { const row = e.target.closest('.nav-row'); return row && S.mine.find((p) => p.own && String(p.kind) === row.dataset.pl) }
+  $('#nav-mine').addEventListener('click', (e) => {
+    const b = e.target.closest('.opens-menu'), p = b && plOf(e)
+    if (p) playlistMenu(p, b.getBoundingClientRect())
+  })
+  $('#nav-mine').addEventListener('contextmenu', (e) => {
+    const p = plOf(e)
+    if (!p) return
+    e.preventDefault()
+    playlistMenu(p, { left: e.clientX, right: e.clientX, top: e.clientY, bottom: e.clientY })
+  })
+  $('#pl-new').addEventListener('click', () => newPlaylist())
+  $('#btn-addto').addEventListener('click', (e) => {
+    const t = curTrack()
+    if (t && t.id) pickPlaylist([t], e.currentTarget.getBoundingClientRect())
+    else toast('Сначала включите трек')
+  })
+  $('#q-save').addEventListener('click', (e) => {
+    if (!S.queue.length) return toast('Очередь пуста')
+    pickPlaylist(S.queue.slice(), e.currentTarget.getBoundingClientRect(), S.source)
+  })
   $('#st-body').addEventListener('click', sources)
   $('#st-filter').addEventListener('input', renderStations)
   for (const b of $$('[data-back]')) b.addEventListener('click', () => setTab(backTab))

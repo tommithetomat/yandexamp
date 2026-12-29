@@ -180,6 +180,59 @@ pub fn xml_tag(xml: &str, tag: &str) -> String {
     String::new()
 }
 
+fn map_playlist(p: &Value, me: &str) -> Value {
+    let uid = str_of(&p["uid"]).unwrap_or_else(|| me.into());
+    json!({
+        "kind": p["kind"],
+        "own": uid == me,
+        "uid": uid,
+        "title": p["title"].as_str().unwrap_or("Без названия"),
+        "trackCount": p["trackCount"].as_u64().unwrap_or(0),
+    })
+}
+
+fn playlist_title(s: &str) -> R<&str> {
+    let s = s.trim();
+    match s.chars().count() {
+        0 => Err("Введите название плейлиста".into()),
+        n if n > 200 => Err("Слишком длинное название".into()),
+        _ => Ok(s),
+    }
+}
+
+/// The `result` of an answer, or Yandex's own explanation why not.
+fn accepted(mut v: Value) -> R<Value> {
+    let e = if v["error"].is_null() { &v["result"]["error"] } else { &v["error"] };
+    if !e.is_null() {
+        let why = e["message"].as_str().or(e["name"].as_str()).or(e.as_str()).unwrap_or("без объяснения");
+        return Err(format!("Яндекс отказал: {why}"));
+    }
+    match v["result"].take() {
+        Value::Null => Err("Яндекс не выполнил запрос".into()),
+        r => Ok(r),
+    }
+}
+
+/// Which of `ids` the playlist doesn't have, each once.
+fn missing(ids: &[String], tracks: &[Value]) -> Vec<String> {
+    let mut seen: std::collections::HashSet<String> = tracks.iter().filter_map(|t| str_of(&t["id"])).collect();
+    ids.iter().filter(|id| seen.insert(id.to_string())).cloned().collect()
+}
+
+/// The same for references: Yandex may answer with another version of a track.
+fn missing_refs(refs: Vec<Value>, tracks: &[Value]) -> Vec<Value> {
+    let mut seen: std::collections::HashSet<String> = tracks.iter().filter_map(|t| str_of(&t["id"])).collect();
+    refs.into_iter().filter(|r| str_of(&r["id"]).is_some_and(|id| seen.insert(id))).collect()
+}
+
+fn track_ref(t: &Value) -> Option<Value> {
+    let id = str_of(&t["id"])?;
+    Some(match t.pointer("/albums/0/id").and_then(str_of) {
+        Some(album) => json!({ "id": id, "albumId": album }),
+        None => json!({ "id": id }), // the user's own upload
+    })
+}
+
 fn parse(status: u16, body: &str) -> R<Value> {
     if status == 401 {
         return Err(EXPIRED.into());
@@ -351,6 +404,15 @@ impl Yandex {
         parse(status, &body)
     }
 
+    /// For what must not happen twice: a lost answer isn't asked for again.
+    async fn post_once(&self, path: &str, form: &[(&str, &str)]) -> R<Value> {
+        let (auth, url) = (self.auth_header().await?, format!("{API}{path}"));
+        let res = self.http.post(&url).header(AUTHORIZATION, auth).header("X-Yandex-Music-Client", CLIENT_WP)
+            .timeout(Duration::from_secs(20)).form(form).send().await.map_err(net)?;
+        let status = res.status().as_u16();
+        parse(status, &res.text().await.map_err(net)?)
+    }
+
     async fn post_json(&self, path: &str, body: &Value) -> R<()> {
         let (auth, url) = (self.auth_header().await?, format!("{API}{path}"));
         let (status, _) = send_text(|| {
@@ -449,16 +511,108 @@ impl Yandex {
         let uid = self.uid().await?;
         let v = self.get(&format!("/users/{uid}/playlists/list")).await?;
         let list: Vec<Value> = arr(&v["result"])
-            .map(|p| {
-                json!({
-                    "kind": p["kind"],
-                    "uid": str_of(&p["uid"]).unwrap_or_else(|| uid.clone()),
-                    "title": p["title"].as_str().unwrap_or("Без названия"),
-                    "trackCount": p["trackCount"].as_u64().unwrap_or(0),
-                })
-            })
+            .map(|p| map_playlist(p, &uid))
             .collect();
         Ok(Value::Array(list))
+    }
+
+    pub async fn create_playlist(&self, title: &str) -> R<Value> {
+        let (title, uid) = (playlist_title(title)?, self.uid().await?);
+        let form = [("title", title), ("visibility", "private")];
+        let v = accepted(self.post_once(&format!("/users/{uid}/playlists/create"), &form).await?)?;
+        if v["kind"].is_null() {
+            return Err("Яндекс не создал плейлист".into());
+        }
+        Ok(map_playlist(&v, &uid))
+    }
+
+    pub async fn rename_playlist(&self, kind: i64, title: &str) -> R<()> {
+        let (title, uid) = (playlist_title(title)?, self.uid().await?);
+        accepted(self.post_form(&format!("/users/{uid}/playlists/{kind}/name"), &[("value", title)]).await?).map(|_| ())
+    }
+
+    pub async fn delete_playlist(&self, kind: i64) -> R<()> {
+        let uid = self.uid().await?;
+        accepted(self.post_once(&format!("/users/{uid}/playlists/{kind}/delete"), &[]).await?).map(|_| ())
+    }
+
+    /// The user's own playlist: its revision and tracks.
+    async fn own_playlist(&self, kind: i64) -> R<(u64, Vec<Value>)> {
+        let uid = self.uid().await?;
+        let v = accepted(self.get(&format!("/users/{uid}/playlists/{kind}")).await?)?;
+        let revision = need(v["revision"].as_u64(), "Плейлист не найден")?;
+        Ok((revision, arr(&v["tracks"]).cloned().collect()))
+    }
+
+    /// Yandex takes a change only against the current revision; returns the new one.
+    async fn change_playlist(&self, kind: i64, revision: u64, op: Value) -> R<u64> {
+        let uid = self.uid().await?;
+        let (kind_s, rev, diff) = (kind.to_string(), revision.to_string(), json!([op]).to_string());
+        let form = [("kind", kind_s.as_str()), ("revision", rev.as_str()), ("diff", diff.as_str())];
+        let v = accepted(self.post_form(&format!("/users/{uid}/playlists/{kind}/change"), &form).await?)?;
+        need(v["revision"].as_u64(), "Яндекс не изменил плейлист")
+    }
+
+    /// Puts the tracks at the end, skipping those already there.
+    pub async fn add_to_playlist(&self, kind: i64, ids: &[String]) -> R<Value> {
+        for id in ids {
+            safe_id(id)?;
+        }
+        let (mut added, mut last) = (0, String::new());
+        // The playlist may change meanwhile (phone, another click): look again then
+        for _ in 0..3 {
+            let (mut revision, tracks) = self.own_playlist(kind).await?;
+            let mut count = tracks.len();
+            let new = missing(ids, &tracks);
+            let refs = missing_refs(self.track_refs(&new).await?, &tracks);
+            if refs.is_empty() {
+                if !new.is_empty() && added == 0 && last.is_empty() && ids.len() == new.len() {
+                    return Err("Яндекс не нашёл эти треки".into());
+                }
+                return Ok(json!({ "added": added, "trackCount": count }));
+            }
+            last.clear();
+            for part in refs.chunks(300) {
+                match self.change_playlist(kind, revision, json!({ "op": "insert", "at": count, "tracks": part })).await {
+                    Ok(r) => revision = r,
+                    Err(e) => { last = e; break }
+                }
+                count += part.len();
+                added += part.len();
+            }
+            if last.is_empty() {
+                return Ok(json!({ "added": added, "trackCount": count }));
+            }
+        }
+        Err(last)
+    }
+
+    /// Ok(false): it wasn't there.
+    pub async fn remove_from_playlist(&self, kind: i64, track_id: &str) -> R<Value> {
+        safe_id(track_id)?;
+        let mut last = String::new();
+        for _ in 0..3 {
+            let (revision, tracks) = self.own_playlist(kind).await?;
+            let Some(at) = tracks.iter().position(|t| str_of(&t["id"]).as_deref() == Some(track_id)) else {
+                return Ok(json!({ "removed": !last.is_empty(), "trackCount": tracks.len() }));
+            };
+            match self.change_playlist(kind, revision, json!({ "op": "delete", "from": at, "to": at + 1 })).await {
+                Ok(_) => return Ok(json!({ "removed": true, "trackCount": tracks.len() - 1 })),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Playlists refer to a track together with its album.
+    async fn track_refs(&self, ids: &[String]) -> R<Vec<Value>> {
+        let mut refs = vec![];
+        for chunk in ids.chunks(250) {
+            let joined = chunk.join(",");
+            let full = self.post_form("/tracks", &[("track-ids", joined.as_str())]).await?;
+            refs.extend(arr(&full["result"]).filter(|t| is_track(t)).filter_map(track_ref));
+        }
+        Ok(refs)
     }
 
     pub async fn playlist_tracks(&self, uid: &str, kind: i64) -> R<Value> {
@@ -813,6 +967,83 @@ impl Yandex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_changes() {
+        let s = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let there = [json!({ "id": 1, "albumId": 5 }), json!({ "id": "2" })];
+        assert_eq!(missing(&s(&["3", "1", "3", "2", "4"]), &there), s(&["3", "4"]));
+        let r = |id: &str| json!({ "id": id, "albumId": "9" });
+        assert_eq!(missing_refs(vec![r("2"), r("7"), r("7")], &there), [r("7")]);
+        assert_eq!(track_ref(&json!({ "id": 3, "albums": [{ "id": 9 }] })), Some(r("3")));
+        assert_eq!(track_ref(&json!({ "id": "a-b" })), Some(json!({ "id": "a-b" })));
+
+        assert_eq!(accepted(json!({ "result": "ok" })).unwrap(), "ok");
+        assert_eq!(accepted(json!({ "error": { "name": "wrong-revision" } })).unwrap_err(), "Яндекс отказал: wrong-revision");
+        assert!(accepted(json!({ "result": { "error": "no" } })).is_err());
+        assert!(accepted(json!({})).is_err());
+        assert_eq!(playlist_title("  Дорога ").unwrap(), "Дорога");
+        assert!(playlist_title(" ").is_err() && playlist_title(&"я".repeat(201)).is_err());
+        assert_eq!(map_playlist(&json!({ "kind": 3, "uid": 8 }), "7")["own"], false);
+        assert_eq!(map_playlist(&json!({ "kind": 3, "uid": 7 }), "7")["own"], true);
+    }
+
+    /// Changes nothing: cargo test live_playlists -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_playlists_can_be_read() {
+        tauri::async_runtime::block_on(async {
+            let saved = crate::vault::load().expect("no saved session");
+            let ym = Yandex::new();
+            ym.set_token(saved.token, saved.uid).await;
+            let list = ym.user_playlists().await.unwrap();
+            println!("{} playlists, own {}", arr(&list).count(), arr(&list).filter(|p| p["own"] == true).count());
+            let p = arr(&list).find(|p| p["own"] == true && p["trackCount"].as_u64() > Some(0)).expect("no own playlist");
+            let (_, tracks) = ym.own_playlist(p["kind"].as_i64().unwrap()).await.unwrap();
+            let ids: Vec<String> = tracks.iter().filter_map(|t| str_of(&t["id"])).collect();
+            let refs = ym.track_refs(&ids).await.unwrap();
+            println!("{} tracks, {} with an album; refs {}, with an album {}", tracks.len(),
+                tracks.iter().filter(|t| !t["albumId"].is_null()).count(), refs.len(), refs.iter().filter(|t| !t["albumId"].is_null()).count());
+            assert_eq!(tracks.len() as u64, p["trackCount"].as_u64().unwrap());
+        });
+    }
+
+    /// Makes a private playlist in the signed-in account, edits and deletes it:
+    /// cargo test live_playlist_edit -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_playlist_edit() {
+        async fn steps(ym: &Yandex, kind: i64, ids: &[String]) -> R<()> {
+            let read = || async { Ok::<_, String>(ym.own_playlist(kind).await?.1.iter().filter_map(|t| str_of(&t["id"])).collect::<Vec<_>>()) };
+            println!("add 2: {}", ym.add_to_playlist(kind, &ids[..2]).await?);
+            println!("add 3, two are there: {}", ym.add_to_playlist(kind, ids).await?);
+            println!("order kept: {}", read().await? == ids);
+            println!("remove the middle one: {}", ym.remove_from_playlist(kind, &ids[1]).await?);
+            println!("the right one is gone: {}", read().await? == [ids[0].clone(), ids[2].clone()]);
+            println!("remove it again: {}", ym.remove_from_playlist(kind, &ids[1]).await?);
+            ym.rename_playlist(kind, "YandexAmp тест 2").await?;
+            let list = ym.user_playlists().await?;
+            println!("in the list: {:?}", arr(&list).find(|p| p["kind"] == kind).map(|p| (p["title"].clone(), p["trackCount"].clone(), p["own"].clone())));
+            Ok(())
+        }
+        tauri::async_runtime::block_on(async {
+            let saved = crate::vault::load().expect("no saved session");
+            let ym = Yandex::new();
+            ym.set_token(saved.token, saved.uid).await;
+            let chart = ym.chart().await.unwrap();
+            let ids: Vec<String> = arr(&chart["tracks"]).filter_map(|t| str_of(&t["id"])).take(3).collect();
+            assert_eq!(ids.len(), 3);
+            let before = arr(&ym.user_playlists().await.unwrap()).count();
+            let p = ym.create_playlist("YandexAmp тест").await.unwrap();
+            println!("created: {} own {}", p["title"], p["own"]);
+            let kind = p["kind"].as_i64().unwrap();
+            let done = steps(&ym, kind, &ids).await;
+            let gone = ym.delete_playlist(kind).await;
+            let after = ym.user_playlists().await.unwrap();
+            println!("steps {done:?}, delete {gone:?}, playlists before {before}, after {}", arr(&after).count());
+            assert!(done.is_ok() && gone.is_ok() && arr(&after).all(|p| p["kind"] != kind));
+        });
+    }
 
     #[test]
     fn device_token_answers() {

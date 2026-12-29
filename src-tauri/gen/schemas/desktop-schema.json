@@ -345,10 +345,28 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the add_to_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-add-to-playlist",
+          "markdownDescription": "Enables the add_to_playlist command without any pre-configured scope."
+        },
+        {
           "description": "Enables the check_update command without any pre-configured scope.",
           "type": "string",
           "const": "allow-check-update",
           "markdownDescription": "Enables the check_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the create_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-playlist",
+          "markdownDescription": "Enables the create_playlist command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the delete_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-delete-playlist",
+          "markdownDescription": "Enables the delete_playlist command without any pre-configured scope."
         },
         {
           "description": "Enables the dislike_track command without any pre-configured scope.",
@@ -537,6 +555,18 @@
           "markdownDescription": "Enables the refresh_tracks command without any pre-configured scope."
         },
         {
+          "description": "Enables the remove_from_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-from-playlist",
+          "markdownDescription": "Enables the remove_from_playlist command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rename_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-rename-playlist",
+          "markdownDescription": "Enables the rename_playlist command without any pre-configured scope."
+        },
+        {
           "description": "Enables the restore_session command without any pre-configured scope.",
           "type": "string",
           "const": "allow-restore-session",
@@ -657,10 +687,28 @@
           "markdownDescription": "Enables the win_set_width command without any pre-configured scope."
         },
         {
+          "description": "Denies the add_to_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-add-to-playlist",
+          "markdownDescription": "Denies the add_to_playlist command without any pre-configured scope."
+        },
+        {
           "description": "Denies the check_update command without any pre-configured scope.",
           "type": "string",
           "const": "deny-check-update",
           "markdownDescription": "Denies the check_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-playlist",
+          "markdownDescription": "Denies the create_playlist command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the delete_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-delete-playlist",
+          "markdownDescription": "Denies the delete_playlist command without any pre-configured scope."
         },
         {
           "description": "Denies the dislike_track command without any pre-configured scope.",
@@ -847,6 +895,18 @@
           "type": "string",
           "const": "deny-refresh-tracks",
           "markdownDescription": "Denies the refresh_tracks command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_from_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-from-playlist",
+          "markdownDescription": "Denies the remove_from_playlist command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rename_playlist command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-rename-playlist",
+          "markdownDescription": "Denies the rename_playlist command without any pre-configured scope."
         },
         {
           "description": "Denies the restore_session command without any pre-configured scope.",

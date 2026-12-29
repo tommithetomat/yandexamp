@@ -183,6 +183,21 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 .group { display: flex; flex-direction: column; gap: 2px; }
 .group h2 { margin: 0 0 6px 8px; font-size: 11px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--ink2); }
 .group .muted { margin: 4px 8px; font-size: 12px; }
+.group-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.group-h h2 { margin-bottom: 0; }
+.nav-row { position: relative; }
+.nav-row .row-b { position: absolute; right: 2px; top: 2px; opacity: 0; }
+.nav-row:hover .row-b, .nav-row:focus-within .row-b { opacity: 1; }
+.nav-row:hover .cnt, .nav-row:focus-within .cnt { visibility: hidden; }
+.q-side { display: flex; align-items: center; gap: 6px; flex: none; }
+.sheet.ask { z-index: 60; }
+.ask-box { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 340px; padding: 18px; display: flex; flex-direction: column; gap: 12px; border-radius: 14px; background: var(--key); border: 1px solid var(--keyEdge); box-shadow: 0 14px 30px rgba(0,0,0,.3); }
+.ask-box b { font-size: 15px; overflow-wrap: anywhere; }
+.ask-box p { margin: 0; font-size: 13px; line-height: 1.4; }
+.ask-box input { height: 38px; padding: 0 12px; border: 0; border-radius: 9px; outline: none; background: var(--well); color: var(--ink); font-size: 14px; }
+.ask-box input:focus { box-shadow: 0 0 0 2px var(--led); }
+.ask-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.ask-btns .key { height: 36px; padding: 0 16px; font-size: 13px; font-weight: 600; }
 .nav { width: 100%; height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 8px; border-radius: 8px; text-align: left; }
 .nav:hover, .nav[aria-current="page"] { background: var(--well); }
 .nav[aria-current="page"] { font-weight: 600; }
@@ -389,6 +404,9 @@ kbd { font-size: 11px; padding: 2px 6px; border-radius: 5px; border: 1px solid v
 /* menu & toast */
 .menu { position: fixed; z-index: 50; min-width: 212px; padding: 5px; border-radius: 12px; background: var(--key); border: 1px solid var(--keyEdge); box-shadow: 0 14px 30px rgba(0,0,0,.3); display: flex; flex-direction: column; gap: 1px; }
 .menu button { height: 32px; padding: 0 10px; border-radius: 8px; display: flex; align-items: center; gap: 10px; text-align: left; font-size: 13px; }
+.menu { max-height: min(420px, calc(100vh - 16px)); max-width: 320px; overflow-y: auto; }
+.menu button { flex: none; }
+.menu button > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu button:hover, .menu button:focus-visible { background: var(--well); outline: none; }
 .menu button.danger { color: var(--led); }
 .menu button.off { color: var(--ink2); }

@@ -309,14 +309,35 @@ function spSetVol(v) {
 // ---------- choosing ----------
 async function pickSpeaker(btn) {
   const menu = $('#menu')
-  if (!menu.classList.contains('hidden') && menu._anchor === btn) return // the click closes it
-  btn.classList.add('busy')
-  const r = await api.station.list()
-  btn.classList.remove('busy')
-  if (!r.success && !SP.id) return fail(r.error)
-  const list = r.success ? r.data : [{ id: SP.id, name: SP.name }]
-  if (!list.length && !SP.id) return toast('Не нашли колонок ни в аккаунте, ни в домашней сети')
-  openPicker(btn, [{ id: 'pc', label: 'Этот компьютер' }, ...list.map((s) => ({ id: s.id, label: s.name, off: s.why }))],
+  if (!menu.classList.contains('hidden') && menu._anchor === btn) return closeMenu()
+  // The search takes seconds, so last time's speakers are shown at once and
+  // the list corrects itself while it's open
+  const known = store.get('speakers', [])
+  const fresh = known.length && spNow() - spListed < 60 && !known.some((s) => s.why)
+  spMenu(btn, known, !known.length)
+  if (fresh) return
+  const r = await spSearch()
+  const open = !menu.classList.contains('hidden') && menu._anchor === btn
+  if (!r.success) {
+    if (!known.length) { if (open) closeMenu(); fail(r.error) }
+    return
+  }
+  if (!open) return
+  if (JSON.stringify(r.data) !== JSON.stringify(known)) { closeMenu(); spMenu(btn, r.data) }
+  if (!r.data.length && !SP.id) toast('Не нашли колонок ни в аккаунте, ни в домашней сети')
+}
+let spListed = -Infinity, spSearching = null
+function spSearch() {
+  spSearching ||= api.station.list().then((r) => {
+    if (r.success) { store.set('speakers', r.data); spListed = spNow() }
+    return r
+  }).finally(() => { spSearching = null })
+  return spSearching
+}
+function spMenu(btn, list, busy = false) {
+  if (SP.id && !list.some((s) => s.id === SP.id)) list = [{ id: SP.id, name: SP.name }, ...list]
+  openPicker(btn, [{ id: 'pc', label: 'Этот компьютер' }, ...list.map((s) => ({ id: s.id, label: s.name, off: s.why })),
+    ...(busy ? [{ id: '', label: 'Ищем колонки…', busy }] : [])],
     SP.id || 'pc', (id) => {
       if (id === 'pc') return spLeave()
       const s = list.find((x) => x.id === id)
